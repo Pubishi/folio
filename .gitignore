@@ -13,6 +13,12 @@
 !/portable_skills.py
 !/Reader.html
 !/check_portable.py
+!/AGENTS.md
+!/.codex/
+/.codex/*
+!/.codex/agents/
+/.codex/agents/*
+!/.codex/agents/repo_manager.toml
 
 # Never track the local library, configuration, exports or development files.
 FolioData/
