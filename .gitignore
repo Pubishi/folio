@@ -1,0 +1,25 @@
+# Public repository. Only the application, tests and documentation belong here.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/使用说明.txt
+!/Folio.pyw
+!/Folio.ico
+!/folio.py
+!/desktop.py
+!/display.py
+!/portable_data.py
+!/portable_skills.py
+!/Reader.html
+!/check_portable.py
+
+# Never track the local library, configuration, exports or development files.
+FolioData/
+Skills/
+dot-name.txt
+scratch/
+__pycache__/
+*.zip
+*.json
+*.pyc
