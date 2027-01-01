@@ -53,6 +53,7 @@ def verify(app, root, folder, errors):
     visible(app.right, 220, 130)
     sample = "第一行正文。\n" + "这是一段用于验证换行和滚动的长文。" * 80
     a = app.save(dict(Text=sample, Title="灵感记录 " * 15, Project="项目一", Kind="收藏",
+                      Link="https://chatgpt.com/c/example1",
                       Note="测试笔记" * 20, Source="ChatGPT", Anchor=phrase(sample)))
     b = app.save(dict(Text="另一段正文", Title="第二条", Project="项目二", Kind="灵感",
                       Note="Review", Source="Dot", Anchor="另一段正文"))
@@ -106,11 +107,26 @@ def verify(app, root, folder, errors):
     dialog = app.dlg
     assert dialog.winfo_ismapped()
     actions = [w for w in children(dialog) if isinstance(w, (tk.Button, ttk.Button))]
-    for prefix in ("保存", "取消"):
+    for prefix in ("保存", "取消", "试跳原文"):
         visible(next(w for w in actions if prefix in w["text"]), 38, 18)
+    trial = next(w for w in actions if w["text"] == "试跳原文")
+    assert trial.winfo_width() >= trial.winfo_reqwidth() - 2
+    before = app.data.path.read_bytes()
+    anchor = next(w for w in children(dialog) if isinstance(w, ttk.Entry) and w.get() == a["Anchor"])
+    anchor.delete(0, "end")
+    anchor.insert(0, "临时调整的定位短句")
+    with patch.object(desktop, "locate", return_value=True) as locate:
+        trial.invoke()
+        update()
+        assert app.dlg is dialog and app.waiting
+        pending = app.waiting
+        assert locate.call_args.args[1]["Link"] == a["Link"]
+        assert locate.call_args.args[1]["Anchor"] == anchor.get()
     dialog.tk.call(dialog.protocol("WM_DELETE_WINDOW"))
     update()
     assert app.dlg is None and not dialog.winfo_exists()
+    assert pending.is_set() and not app.waiting
+    assert app.data.path.read_bytes() == before and app.cur["Anchor"] == a["Anchor"]
     app.tab(2)
     update()
     assert app.frames[2].winfo_ismapped() and not app.right.winfo_ismapped()

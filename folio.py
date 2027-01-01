@@ -30,8 +30,9 @@ class App(LibraryView):
         self.ready=[];self.history=[];self.checkwin=None;self.tracebox=None
         self.trials=None
         self.mode_changed=0
+        self.web_search=False
         self.sandbox=Path(folder)==BASE/'FolioData'
-        w.title('拾页   ·   Folio 0.4'+('    [工作区]' if self.sandbox else ''))
+        w.title('拾页   ·   Folio 0.4.1'+('    [工作区]' if self.sandbox else ''))
         ui.configure(w)
         width,height=ui.size(w,1160,764,730,480)
         self.read_size=self.data.read_font_size()
@@ -206,7 +207,9 @@ class App(LibraryView):
         if self.dlg:return
         c=old or {};d=tk.Toplevel(self.w);self.dlg=d;d.title('编辑收藏' if old else '手动收藏');d.transient(self.w);d.configure(bg='white',padx=px(20),pady=px(15))
         ui.size(d,630,710,470,415)
-        def cancel():self.dlg=None;d.destroy()
+        def cancel():
+            if self.waiting:self.waiting.set();self.waiting=False
+            self.dlg=None;d.destroy()
         d.protocol("WM_DELETE_WINDOW",cancel);d.bind('<Escape>',lambda e:cancel())
         actions=tk.Frame(d,bg='white');actions.pack(side='bottom',fill='x',pady=px((11,0)))
         label(actions,'Ctrl + Enter 保存',9,MUTED).pack(side='left')
@@ -239,8 +242,16 @@ class App(LibraryView):
                 self.save(dict(c,Title=title.get().strip() or trim(raw),Text=raw,Link=url,Kind=kind.get(),Note=notes.get('1.0','end-1c').strip(),Project=proj.get().strip(),Source=src.get().strip(),Anchor=anchor.get().strip() or phrase(raw)),True)
                 self.tab(0);cancel()
             except Exception as e:messagebox.showerror('无法保存',str(e),parent=d)
+        def preview():
+            url=safe_link(link.get())
+            term=anchor.get().strip() or phrase(text.get('1.0','end-1c').strip())
+            if not url or not term or len(term)>180:
+                messagebox.showinfo('试跳原文','请填写原对话链接和一段连续的原文或定位短句。',parent=d)
+                return
+            self.jump(trial=dict(Link=url,Anchor=term))
         btn(actions,'保存收藏',commit,True).pack(side='right')
         btn(actions,'取消',cancel,light=True).pack(side='right',padx=px(8))
+        btn(actions,'试跳原文',preview,light=True).pack(side='right')
         d.bind('<Control-Return>',lambda e:commit());d.grab_set();text.focus_set()
 
     def backup(self,host):
@@ -318,16 +329,19 @@ class App(LibraryView):
                 self.fallback(c['Anchor']);return
             self.clip(c['Anchor']);self.popup('没有链接，已复制短句。切回原对话按 Ctrl + Alt + H，或手动查找短句。');return
         ticket=threading.Event()
-        self.log('请求定位当前对话' if here else ('打开网页版链接，需手动查找' if c['Link'].startswith('https:') else '请求打开客户端对话'))
+        web=c['Link'].lower().startswith('https:')
+        self.web_search=desktop.WINDOWS and web and not (here and desktop.supported(here))
+        self.log('请求定位当前对话' if here else ('打开网页，等待核对对话地址' if web else '请求打开客户端对话'))
         try:
             if desktop.locate(self.w,c,self.events,here,ticket):
                 self.waiting=ticket
-                self.w.after(3700 if here else 9600,self.timeout,ticket)
+                self.w.after(40500 if self.web_search else 3700 if here else 9600,self.timeout,ticket)
                 self.say('正在查找定位短句…')
-            else:self.fallback(c['Anchor'])
+                return
         except Exception:
             ticket.set();self.waiting=False;self.log('启动定位失败')
-            self.fallback(c['Anchor'])
+        if self.web_search:self.popup('未能启动定位。请确认浏览器已打开原对话，并检查定位短句。')
+        else:self.fallback(c['Anchor'])
     def poll(self):
         try:
             while not self.events.empty():
@@ -344,8 +358,9 @@ class App(LibraryView):
                     if self.waiting is not ticket:continue
                     self.log(why)
                     self.waiting=False
-                    if ok:self.popup('已填入查找框，请确认高亮。重复内容可按 Ctrl + G 切换。')
-                    elif '窗口已切换' in why:self.popup(why)
+                    if ok:self.popup(why)
+                    elif '窗口已切换' in why or '对话已切换' in why:self.popup(why)
+                    elif self.web_search:self.popup(why+'。可编辑定位短句，或从「更多」复制短句手动查找。')
                     else:self.fallback(term)
                     continue
                 if self.dlg:continue

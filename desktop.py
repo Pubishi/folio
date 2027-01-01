@@ -41,16 +41,19 @@ def _pid(h):
     d=W.DWORD()
     getpid(h,C.byref(d));return d.value
 
-def supported(h):
-    if not WINDOWS or not h:return False
+def process_name(h):
+    if not WINDOWS or not h:return ''
     p=proc(0x1000,False,_pid(h))
-    if not p:return False
+    if not p:return ''
     try:
         s=C.create_unicode_buffer(2048);n=W.DWORD(len(s))
         if imagename(p,0,s,C.byref(n)):
-            return Path(s.value).name.lower() in ('codex.exe','chatgpt.exe','openai.chatgpt.exe','chatgpt.desktop.exe')
-        return False
+            return Path(s.value).name.lower()
+        return ''
     finally:close(p)
+
+def supported(h):
+    return process_name(h) in ('codex.exe','chatgpt.exe','openai.chatgpt.exe','chatgpt.desktop.exe')
 
 def _chord(h,*codes):
     if not supported(h) or h!=front():return False
@@ -194,6 +197,20 @@ def locate(tk,c,events,here=None,stop=None):
     if not term or len(term)>180 or any(ord(i)<32 for i in term):return False
     def finish(ok,why):
         if not stop.is_set():events.put(('located',(stop,ok,term,why)))
+    if WINDOWS and addr.lower().startswith('https:') and (here is None or not supported(here)):
+        import web_jump
+        if here is not None and (here!=front() or not web_jump.browser(here)):
+            return False
+        initial=front()
+        if here is None:
+            os.startfile(addr)
+        def progress(msg):
+            if not stop.is_set():events.put(('progress',(stop,msg)))
+        def web():
+            try:finish(*web_jump.locate(addr,term,initial,stop,progress,here))
+            except Exception:finish(False,'网页定位失败，已停止查找')
+        threading.Thread(target=web,daemon=True).start()
+        return True
     def find(h):
         if stop.is_set():return
         if not WINDOWS or h!=front() or not _chord(h,17,70):

@@ -1,9 +1,82 @@
 """Offline checks. No user clipboard, live navigation or global keystrokes."""
 from folio import *
+from contextlib import nullcontext
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import time
 import desktop as d
+
+def check_web_jump(app):
+    import web_jump as web
+
+    link='https://chatgpt.com/c/example1'
+    term='仅用于离线定位测试的短句'
+    clip=dict(Link=link,Anchor=term)
+    assert web.same_chat(link+'/#section',link)
+    for wrong in (link+'2','https://chatgpt.com.example.org/c/example1',
+                  'https://chatgpt.com/c/example2','codex://threads/example1'):
+        assert not web.same_chat(wrong,link)
+    viewport=(120,140,1200,800)
+    assert web.next_percent(50.,20.,1.)==75.
+    assert web.next_percent(10.,20.,-1.)==0.
+    assert web.next_percent(90.,20.,1.)==100.
+    assert web.in_view(viewport,(320,400,200,24))
+    for rect in ((),(320,140,200,24),(320,870,200,24),(1340,400,200,24),(320,400,0,24)):
+        assert not web.in_view(viewport,rect)
+
+    with patch.object(d,'front',return_value=100),patch.object(d,'process_name',return_value='msedge.exe'), \
+            patch.object(os,'startfile') as launch,patch.object(d,'_chord') as key, \
+            patch.object(web,'locate',return_value=(True,'已定位')) as locate:
+        events=queue.Queue()
+        assert d.locate(app.w,clip,events)
+        op,(_,ok,anchor,_)=events.get(timeout=2)
+        assert op=='located' and ok and anchor==term
+        launch.assert_called_once_with(link)
+        assert locate.call_args.args[:2]==(link,term)
+        assert d.locate(app.w,clip,events,here=100)
+        assert events.get(timeout=2)[1][1]
+        launch.assert_called_once_with(link)
+        key.assert_not_called()
+    print('PASS simulated web launch, same-tab retry, URL and visible bounds')
+
+    # No COM, clipboard or browser access, even if an address or focus guard regresses.
+    with patch.object(web,'automation',side_effect=lambda:nullcontext(object())), \
+            patch.object(web.Handles,'document',return_value=object()), \
+            patch.object(web.Handles,'pattern',return_value=None) as pattern, \
+            patch.object(d,'_method',side_effect=AssertionError('Unexpected COM call')), \
+            patch.object(d,'front',return_value=100) as front,patch.object(web,'browser',return_value=True), \
+            patch.object(web,'matches',return_value=False) as matches:
+        stop=threading.Event()
+        def simulate():
+            with patch.object(stop,'wait',side_effect=[False,False,True]):
+                return web.locate(link,term,42,stop,lambda msg:None,here=100)
+        assert not simulate()[0]
+        pattern.assert_not_called()
+        matches.side_effect=[True,False]
+        ok,why=simulate()
+        assert not ok and '对话已切换' in why
+        front.return_value=101
+        ok,why=simulate()
+        assert not ok and '窗口已切换' in why
+        front.reset_mock()
+        stop.set()
+        assert not web.locate(link,term,42,stop,lambda msg:None)[0]
+        front.assert_not_called()
+    with patch.object(d,'locate',return_value=True),patch.object(app,'clip') as copy, \
+            patch.object(app,'popup') as notify,patch.object(app.w,'after'):
+        app.jump(trial=clip)
+        assert app.waiting
+        app.events.put(('located',(app.waiting,False,term,'短句重复')))
+        app.poll()
+        assert not app.waiting and '短句重复' in notify.call_args.args[0]
+        assert term not in app.report() and link not in app.report()
+        copy.assert_not_called()
+    for opts in [dict(return_value=False),dict(side_effect=OSError())]:
+        with patch.object(d,'locate',**opts),patch.object(app,'clip') as copy,patch.object(app,'popup'):
+            app.jump(trial=clip)
+            assert not app.waiting
+            copy.assert_not_called()
+    print('PASS simulated wrong chat, tab and window changes, cancellation, clipboard protection')
 
 def smoke():
     if d.WINDOWS:
@@ -95,6 +168,7 @@ def smoke():
         print('PASS temporary captures, private diagnostics, shortcut failure on focus exit')
         print('PASS reader, ZIP, de-dup, cold reload')
         if d.WINDOWS:
+            check_web_jump(app)
             assert d.C.sizeof(d.INPUT) in (28,40)
             with patch.object(d,'front',return_value=100),patch.object(d,'supported',return_value=True),patch.object(d,'wndtext',return_value=0),patch.object(d,'_copy',side_effect=[s,'codex://threads/example1','some text','']):
                 assert d.capture(w,100)['Link']==a['Link'];assert not d.capture(w,100)['Link']
