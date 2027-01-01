@@ -68,10 +68,13 @@ def _copy(tk,h,link=False,timeout=1.05):
         current=seq()
         if old==current:continue
         o=getowner()
-        if o and _pid(o)!=_pid(h) and not supported(o):continue
+        # The clipboard may change in another application while Ctrl+C is pending.
+        owner_pid=_pid(o) if o else 0
+        if not owner_pid or owner_pid!=_pid(h):continue
         try:
             value=tk.clipboard_get()
-            if value.strip() and seq()==current and front()==h:return value.strip()
+            if value.strip() and seq()==current and front()==h and getowner()==o:
+                return value.strip()
         except Exception:pass
     return ''
 
@@ -93,11 +96,12 @@ def listen(events):
         while u.GetMessageW(C.byref(msg),None,0,0)>0:
             if msg.message!=0x312:continue
             h=front()
+            pressed=time.monotonic()
             for _ in range(100):
                 if all(not (getkey(i)&0x8000) for i in (16,17,18,68,74,72,91,92)):break
                 time.sleep(.017)
             else:continue
-            if h==front():events.put((int(msg.wParam),h))
+            if h==front():events.put((int(msg.wParam),(h,pressed)))
     threading.Thread(target=worker,daemon=True).start()
 
 def source_label(title, config=None):
@@ -144,6 +148,13 @@ def _field(el,i):
         if vt==8:return C.wstring_at(value[1]) if value[1] else ''
     finally:bstrfree(C.byref(value))
 
+def _find_field(label, automation_id, help_text):
+    """Reject composers and application-wide search, even if their hint mentions Find."""
+    hint=' '.join((label,automation_id,help_text)).casefold()
+    if re.search(r'composer|prompt|message.input|发消息|发送消息|输入消息|搜索聊天|搜索对话|全局搜索|search (?:all |your )?(?:chats|conversations|history)|global.search',hint):
+        return False
+    return bool(re.search(r'查找|尋找|搜索本页|在(?:当前)?(?:页面|页|对话|聊天)中搜索|\bfind\b|find[-_]?in[-_]?(?:page|chat|conversation)|search (?:in |this )(?:page|chat|conversation)\b|ページ内検索',hint))
+
 def _try_find(h,term,stop):
     # Windows UI Automation. Read only the focused edit's role, labels and process.
     # Use ValuePattern on that particular Find edit; never type or press Enter.
@@ -162,10 +173,10 @@ def _try_find(h,term,stop):
             try:
                 if _method(obj,8,P)(obj,C.byref(el))!=0 or not el:continue
                 if _field(el,30003)!=50004 or _field(el,30019)!=False or _field(el,30002)!=_pid(h):continue
-                hint=' '.join(str(_field(el,f) or '') for f in (30005,30011,30013))
-                if not re.search(r'查找|搜索|尋找|搜尋|\bfind\b|\bsearch\b|检索|検索',hint,re.I):continue
-                if re.search(r'composer|prompt|发消息|搜索聊天|search chats',hint,re.I):return False
-                if _method(el,16,C.c_int,P)(el,10002,C.byref(pat))!=0 or not pat:continue
+                if not _find_field(*(str(_field(el,f) or '') for f in (30005,30011,30013))):continue
+                # GetCurrentPatternAs requests the typed IUIAutomationValuePattern interface.
+                iid=guid('a94cd8b1-0844-4cd6-9d2d-640537ab39e9')
+                if _method(el,14,C.c_int,P,P)(el,10002,C.byref(iid),C.byref(pat))!=0 or not pat:continue
                 if not _field(el,30008) or stop.is_set() or h!=front() or time.monotonic()>end:return False
                 b=C.WinDLL('oleaut32')
                 bstr=bind(b,'SysAllocString',P,W.LPCWSTR)(term)
@@ -222,7 +233,7 @@ def locate(tk,c,events,here=None,stop=None):
                 value=safe_link(_copy(tk,h,True,timeout=.60))
                 if value==addr and front()==h:
                     events.put(('progress',(stop,'已核对原对话链接')))
-                    tk.after(320,find,h);return
+                    find(h);return
                 tk.after(470,verify,h,attempt+1)
             except Exception:
                 finish(False,'读取对话链接失败')

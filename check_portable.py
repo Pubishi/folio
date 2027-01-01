@@ -69,6 +69,30 @@ def smoke():
             assert app.dlg is not None;w.update()
             app.dlg.grab_release();app.dlg.destroy();app.dlg=None
         print('PASS edit dialog')
+        before = app.data.path.read_bytes()
+        app.ready=['D','J','H']
+        with patch.object(tk,'Toplevel',hidden),patch.object(app,'popup'):
+            app.inspect();app.toggle_trial()
+            for i in range(6):
+                app.record_trial(dict(Text=s+str(i),Source='Dot',Link=a['Link']))
+            assert len(app.trials)==5 and app.trial_list.current()==4
+            assert '测试7' not in app.report() and a['Link'] not in app.report()
+            with patch.object(app,'jump') as jump:
+                app.trial_list.current(0);app.jump_trial()
+                assert jump.call_args.kwargs['trial']['Text']==s+'1'
+            pending=threading.Event();app.waiting=pending
+            app.events.put((1,(101,time.monotonic()-1)))
+            app.close_check()
+            assert pending.is_set() and not app.waiting
+            with patch.object(d,'capture') as capture:
+                app.poll()
+                capture.assert_not_called()
+            assert app.trials is None and before==app.data.path.read_bytes()
+        app.ready=[];app.bad=['D (5)','J (1409)']
+        app.toggle_focus();app.escape()
+        assert '未注册' in app.status['text'] and 'Windows 拒绝' in app.report() and '占用' in app.report()
+        app.bad=[]
+        print('PASS temporary captures, private diagnostics, shortcut failure on focus exit')
         print('PASS reader, ZIP, de-dup, cold reload')
         if d.WINDOWS:
             assert d.C.sizeof(d.INPUT) in (28,40)
@@ -91,8 +115,14 @@ def smoke():
                 assert app.events.get(timeout=1)[0]=='progress'
                 assert app.events.get(timeout=1)[1][1] is True
             print('PASS delayed thread readiness and verified match')
-            with patch.object(d,'_chord',return_value=True),patch.object(d,'supported',return_value=True),patch.object(d,'front',return_value=100),patch.object(d,'getowner',return_value=0),patch.object(d,'seq',side_effect=[1,2,3,3,3]),patch.object(w,'clipboard_get',side_effect=['stale','fresh']):
+            assert d._find_field('在页面中查找','','') and d._find_field('Find in page','','')
+            assert not d._find_field('搜索聊天','','') and not d._find_field('Find','composer','')
+            assert not d._find_field('Search','','')
+            with patch.object(d,'_chord',return_value=True),patch.object(d,'supported',return_value=True),patch.object(d,'front',return_value=100),patch.object(d,'getowner',return_value=123),patch.object(d,'_pid',return_value=11),patch.object(d,'seq',side_effect=[1,2,3,3,3]),patch.object(w,'clipboard_get',side_effect=['stale','fresh']):
                 assert d._copy(w,100)=='fresh'
+            with patch.object(d,'_chord',return_value=True),patch.object(d,'supported',return_value=True),patch.object(d,'front',return_value=100),patch.object(d,'getowner',return_value=123),patch.object(d,'_pid',side_effect=lambda hwnd:hwnd),patch.object(d,'seq',side_effect=range(20)),patch.object(w,'clipboard_get') as get:
+                assert d._copy(w,100,timeout=.055)==''
+                get.assert_not_called()
             print('PASS clipboard changing during read')
             ticket=threading.Event();app.waiting=ticket
             with patch.object(app,'popup'),patch.object(app,'fallback') as fallback:

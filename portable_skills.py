@@ -2,18 +2,20 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from display import px, FACE, wrap, workarea
+from display import px, FACE, wrap
+from shelf import fit
 from queue import Queue, Empty
 from threading import Thread
 from typing import Callable
 import stat
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, font
 import uuid
 
 
 MB = 1024 * 1024
-INK, TEAL, MUTED = "#202B29", "#116858", "#61736B"
+INK, TEAL, MUTED = "#1D332E", "#106856", "#546D65"
+RAIL, SELECT, BORDER = "#F4F7F5", "#DDEFE6", "#DCE5E0"
 
 
 def _regular(path):
@@ -33,9 +35,13 @@ class _Skill:
     mtime: float
 
     @property
-    def caption(self):
+    def list_title(self):
         when = datetime.fromtimestamp(self.mtime).strftime(" %m-%d %H:%M") if self.group == "副本" else ""
-        return f"{self.group} · {self.name}{when}"
+        return self.name + when
+
+    @property
+    def caption(self):
+        return f"{self.group} · {self.list_title}"
 
 
 def _read(path, group):
@@ -135,96 +141,247 @@ def _write(path, text):
 class Skills(ttk.Frame):
     def __init__(self,parent,root: Path,notify: Callable[[str],None]):
         super().__init__(parent)
-        _,y0,_,y1=workarea(self)
-        short=y1-y0 < px(606)
-        low=y1-y0 < px(455)
-        self.summary_length=35 if short else 110
         self.folder = Path(root)/"Skills"
         self.notify = notify
         self.active = None
         self.items, self.extras, self.ref_items = [], [], []
         self.generation, self.skipped, self.split, self.baseline = 0,0,False,""
-        style = ttk.Style(self)
-        style.configure("FolioSkill.TFrame",background="white")
-        style.configure("FolioSkill.TLabel",background="white",foreground=INK,font=(FACE,11))
-        primary_text = TEAL if style.theme_use() in {"vista","xpnative","aqua"} else "white"
-        style.configure("FolioSkill.TButton",background=TEAL,foreground=primary_text,padding=px((10,2 if short else 6)),font=(FACE,11))
-        style.map("FolioSkill.TButton",background=[("active","#155948")])
-        self.configure(style="FolioSkill.TFrame",padding=px((12,3 if short else 12)))
-        def pane(p):
-            return ttk.Frame(p,style="FolioSkill.TFrame")
-        def label(p,text="",**kwargs):
-            return ttk.Label(p,style="FolioSkill.TLabel",text=text,**kwargs)
-        def action(p,caption,func,primary=False):
-            b=ttk.Button(p,text=caption,command=func,width=-1,**({"style":"FolioSkill.TButton"} if primary else {}))
-            b.pack(side="right",padx=px((6,0)))
+        self.compact = self.low = None
+
+        def label(p,text="",size=10,color=INK,bold=False,**kwargs):
+            return tk.Label(p,bg=p["bg"],text=text,anchor="w",padx=0,pady=0,fg=color,
+                            font=(FACE,size,"bold" if bold else "normal"),**kwargs)
+
+        def action(p,caption,func,primary=False,side="right",quiet=False):
+            color=TEAL if primary else p["bg"] if quiet else "#EAF2ED"
+            b=tk.Button(p,text=caption,command=func,bg=color,fg="white" if primary else TEAL,
+                        bd=0,relief="flat",padx=px(8),pady=px(5),cursor="hand2",
+                        font=(FACE,10,"bold" if primary else "normal"),highlightthickness=0,
+                        activeforeground=TEAL,activebackground=SELECT)
+            b.pack(side=side,padx=px((4,0) if side=="right" else (0,4)))
             return b
+
         def area(p):
-            frame=pane(p); frame.pack(fill="both",expand=True)
-            scroll=ttk.Scrollbar(frame); scroll.pack(side="right",fill="y")
-            field=tk.Text(frame,wrap="word",width=1,height=1,font=(FACE,12),undo=True,maxundo=50,fg=INK,bg="white",
-                          highlightthickness=px(1),highlightbackground="#DCE5DF",highlightcolor=TEAL,
-                          bd=0,padx=px(10),pady=px(8),spacing2=px(2),spacing3=px(3),exportselection=False,yscrollcommand=scroll.set)
-            scroll.config(command=field.yview); field.pack(fill="both",expand=True)
+            frame=tk.Frame(p,bg=BORDER,padx=px(1),pady=px(1))
+            frame.pack(fill="both",expand=True)
+            scroll=ttk.Scrollbar(frame)
+            scroll.pack(side="right",fill="y")
+            field=tk.Text(frame,wrap="word",width=1,height=1,font=(FACE,12),undo=True,maxundo=50,
+                          fg=INK,bg="white",selectforeground=INK,selectbackground=SELECT,
+                          inactiveselectbackground=SELECT,insertbackground=TEAL,
+                          bd=0,highlightthickness=0,padx=px(14),pady=px(10),spacing2=px(4),
+                          spacing3=px(5),exportselection=False,yscrollcommand=scroll.set)
+            field.bind("<FocusIn>",lambda _:frame.configure(bg=TEAL))
+            field.bind("<FocusOut>",lambda _:frame.configure(bg=BORDER))
+            scroll.config(command=field.yview)
+            field.pack(fill="both",expand=True)
             return field
-        bar=pane(self); bar.pack(fill="x",pady=px((0,3 if short else 10)))
-        action(bar,"导入文件",self._import,True)
-        action(bar,"添加目录",self._extra)
-        action(bar,"刷新",self.refresh)
-        action(bar,"新建",self._new)
-        self.count=label(bar,"正在读取本地说明…",foreground=MUTED)
-        self.count.pack(side="left")
-        notice="仅本机 Markdown，不含附件，不安装、不执行。" if short else "仅浏览本机可发现的说明。副本只含 Markdown，不含脚本或附件，不安装、不执行，不同步云端。"
-        if not low:
-            wrap(label(self,notice,foreground=MUTED,justify="left",font=(FACE,10))).pack(side="bottom",fill="x",pady=px((4 if short else 9,0)))
-        self.center=pane(self); self.center.pack(fill="both",expand=True)
-        self.center.columnconfigure(1,weight=1);self.center.rowconfigure(0,weight=1)
-        self.left=pane(self.center); self.left.grid(row=0,column=0,sticky="nsew",padx=px((0,15)))
-        label(self.left,"搜索名称、摘要或正文",foreground=MUTED).pack(fill="x")
-        filt=pane(self.left);filt.pack(fill="x",pady=px((6,8)))
-        self.group=ttk.Combobox(filt,values=("全部","副本","个人","插件","外部"),state="readonly",width=6)
-        self.group.current(0);self.group.pack(side="left",padx=px((0,5)))
-        self.group.bind("<<ComboboxSelected>>",lambda e:self._filter())
+
+        self.columnconfigure(1,weight=1)
+        self.rowconfigure(0,weight=1)
+        self.left=tk.Frame(self,bg=RAIL,width=px(348))
+        self.left.grid(row=0,column=0,sticky="nsew")
+        self.left.pack_propagate(False)
+        tk.Frame(self.left,bg=BORDER,width=px(1)).pack(side="right",fill="y")
+        rail=tk.Frame(self.left,bg=RAIL,padx=px(12),pady=px(9))
+        rail.pack(fill="both",expand=True)
+        bar=tk.Frame(rail,bg=RAIL)
+        bar.pack(fill="x")
+        label(bar,"本机 Skill",13,INK,True).pack(side="left")
+        action(bar,"刷新",self.refresh,quiet=True)
+        self.count=label(bar,"读取中…",10,MUTED)
+        self.count.pack(side="left",padx=px(9))
+        filt=tk.Frame(rail,bg=RAIL)
+        filt.pack(fill="x",pady=px((6,10)))
+        self.group=ttk.Combobox(filt,values=("全部","副本","个人","插件","外部"),state="readonly",width=5)
+        self.group.current(0)
+        self.group.pack(side="left",padx=px((0,6)),ipady=px(3))
+        self.group.bind("<<ComboboxSelected>>",lambda _:self._filter())
         self.query=tk.StringVar(self)
-        ttk.Entry(filt,textvariable=self.query,width=14).pack(fill="x")
+        self.search=ttk.Entry(filt,textvariable=self.query,width=1)
+        self.search.pack(fill="x",ipady=px(3))
+        self.prompt=tk.Label(self.search,text="搜索 Skill   Ctrl+F",font=(FACE,10),
+                             bg="white",fg=MUTED,bd=0,cursor="xterm")
+        self.prompt.place(x=px(6),rely=.5,anchor="w")
+        self.prompt.bind("<Button-1>",self._focus_search)
+        self.search.bind("<FocusIn>",lambda _:self.prompt.place_forget())
+        self.search.bind("<FocusOut>",lambda _:self._prompt())
+        self.search.bind("<Escape>",lambda _:self.query.set(""))
+        self.search.bind("<Return>",self._first)
+        self.search.bind("<Down>",self._first)
         self.query.trace_add("write",lambda *_:self._filter())
-        rail=ttk.Scrollbar(self.left); rail.pack(side="right",fill="y")
-        self.listing=ttk.Treeview(self.left,show="tree",height=3,selectmode="browse",yscrollcommand=rail.set)
-        self.listing.column("#0",width=px(231),minwidth=px(90),stretch=True)
-        rail.config(command=self.listing.yview);self.listing.pack(fill="both",expand=True)
+        tools=tk.Frame(rail,bg=RAIL)
+        tools.pack(side="bottom",fill="x",pady=px((8,0)))
+        action(tools,"导入文件",self._import,True)
+        action(tools,"添加目录",self._extra)
+        action(tools,"新建",self._new,side="left")
+
+        style=ttk.Style(self)
+        style.layout("Skills.Treeview",[("Treeview.treearea",{"sticky":"nswe"})])
+        style.configure("Skills.Treeview",font=(FACE,11),background=RAIL,fieldbackground=RAIL,
+                        rowheight=px(40),foreground=INK)
+        style.map("Skills.Treeview",background=[("selected",SELECT)],foreground=[("selected",TEAL)])
+        listbox=tk.Frame(rail,bg=RAIL)
+        listbox.pack(fill="both",expand=True)
+        scrollbar=ttk.Scrollbar(listbox)
+        def scroll(first,last):
+            if float(first)<=0 and float(last)>=1:
+                scrollbar.pack_forget()
+            elif not scrollbar.winfo_manager():
+                scrollbar.pack(side="right",fill="y",before=self.listing)
+            scrollbar.set(first,last)
+        self.listing=ttk.Treeview(listbox,columns=("group","name"),show="",height=1,
+                                  style="Skills.Treeview",selectmode="browse",yscrollcommand=scroll)
+        self.listing.column("group",width=px(52),stretch=False,anchor="center")
+        self.listing.column("name",width=px(90),minwidth=px(45))
+        scrollbar.configure(command=self.listing.yview)
+        self.listing.pack(fill="both",expand=True)
         self.listing.bind("<<TreeviewSelect>>",self._select)
-        main=pane(self.center);main.grid(row=0,column=1,sticky="nsew")
-        top=pane(main);top.pack(fill="x")
+        self.empty=tk.Frame(listbox,bg=RAIL)
+        self.empty_label=label(self.empty,"",10,MUTED,justify="center")
+        self.empty_label.pack(pady=px(4))
+        self.reset_filter=action(self.empty,"清除筛选",self._clear_filter)
+
+        self.main=main=tk.Frame(self,bg="white")
+        main.grid(row=0,column=1,sticky="nsew")
+        top=tk.Frame(main,bg="white")
+        top.pack(fill="x")
         self.compare=action(top,"并排对照",self._compare)
-        self.title=label(top,"新建 Skill",font=(FACE,12,"bold"),width=1,foreground=TEAL);self.title.pack(fill="x",expand=True)
-        self.meta=label(main,font=(FACE,10),width=1,foreground=MUTED)
-        if not low:self.meta.pack(fill="x",pady=px((1,2) if short else (4,6)))
-        self.intro=label(main,text="简介取自 description 或正文首段。",width=1,background="#EEF6F2",padding=px(3 if short else 9))
-        self.intro.pack(fill="x",pady=px((0,3 if short else 8)))
-        if not low:wrap(self.intro,24)
-        bottom=pane(main);bottom.pack(fill="x",side="bottom",pady=px((2 if short else 8,0)))
-        action(bottom,"保存副本",self._save,True); action(bottom,"导出 .md",self._export)
-        action(bottom,"还原",lambda:self._allow() and self._show(self.active))
-        self.hint=label(bottom,"编辑不改变原件",foreground=MUTED,width=1);self.hint.pack(fill="x",expand=True)
-        self.body=pane(main);self.body.pack(fill="both",expand=True)
-        self.body.rowconfigure(0,weight=1);self.body.columnconfigure(0,weight=1,uniform="side")
-        first=pane(self.body);first.grid(row=0,column=0,sticky="nsew")
+        self.title=label(top,"新建 Skill",15,INK,True,width=1)
+        self.title.pack(fill="x",expand=True)
+        self.details=tk.Frame(main,bg="white")
+        self.details.pack(fill="x")
+        self.meta=label(self.details,"",10,MUTED,width=1)
+        self.meta.pack(fill="x",pady=px((3,8)))
+        self.title_face=font.Font(self,font=self.title["font"])
+        self.meta_face=font.Font(self,font=self.meta["font"])
+        self.title.bind("<Configure>",self._heading)
+        self.meta.bind("<Configure>",self._heading)
+        self.intro=wrap(tk.Label(self.details,bg="#EFF7F2",fg=TEAL,anchor="w",justify="left",
+                           font=(FACE,11),width=1,padx=px(10),pady=px(7)),24)
+        self.intro.pack(fill="x",pady=px((0,12)))
+        self.bottom=bottom=tk.Frame(main,bg="white")
+        bottom.pack(fill="x",side="bottom")
+        action(bottom,"保存副本",self._save,True)
+        action(bottom,"导出 .md",self._export)
+        action(bottom,"还原",lambda:self._allow() and self._show(self.active),quiet=True)
+        self.hint=label(bottom,"",10,MUTED,width=1)
+        self.hint.pack(fill="x",expand=True)
+
+        self.body=tk.Frame(main,bg="white")
+        self.body.pack(fill="both",expand=True)
+        self.body.rowconfigure(0,weight=1)
+        self.body.columnconfigure(0,weight=1,uniform="side")
+        first=tk.Frame(self.body,bg="white")
+        first.grid(row=0,column=0,sticky="nsew")
+        self.edit_bar=tk.Frame(first,bg="white",height=px(42))
+        self.edit_bar.pack_propagate(False)
+        label(self.edit_bar,"编辑区",10,TEAL,True).pack(side="left")
+        label(self.edit_bar,"在正文中放置插入光标",10,MUTED).pack(side="left",padx=px(10))
         self.edit=area(first)
         self.edit.bind("<<Modified>>",self._modified)
-        self.edit.bind("<Control-s>",lambda _:(self._save(),"break")[1])
-        self.other=pane(self.body)
-        self.pick=ttk.Combobox(self.other,width=1,state="readonly");self.pick.pack(fill="x",pady=px((0,6)))
+        self.edit.bind("<Control-f>",self._focus_search)
+        self.other=tk.Frame(self.body,bg="white")
+        self.read_bar=tk.Frame(self.other,bg="white",height=px(42))
+        self.read_bar.pack(fill="x")
+        self.read_bar.pack_propagate(False)
+        label(self.read_bar,"只读",10,MUTED).pack(side="left",padx=px((0,6)))
+        self.insert=action(self.read_bar,"插入选段",self._insert)
+        self.pick=ttk.Combobox(self.read_bar,width=1,state="readonly")
+        self.pick.pack(fill="x",expand=True,ipady=px(2))
         self.pick.bind("<<ComboboxSelected>>",lambda _:self._reference())
-        insert=pane(self.other);insert.pack(side="bottom",fill="x",pady=px((8,0)))
-        action(insert,"插入选段",self._insert)
-        label(insert,"选中右侧文字，插入左侧光标处",foreground=MUTED,width=1).pack(fill="x")
-        self.sample=area(self.other);self.sample.configure(state="disabled",background="#F8FAF9")
-        self.bind("<Map>",lambda e: self.refresh() if self.generation==0 else None)
+        self.sample=area(self.other)
+        self.sample.configure(state="disabled",background="#F8FAF9")
+        self._show(None)
+        self.bind("<Map>",lambda _:self.refresh() if self.generation==0 else None)
+        self.bind("<Configure>",self._layout)
+        topwin=self.winfo_toplevel()
+        bindings=[(key,topwin.bind(key,func,add="+")) for key,func in
+                  (("<Control-f>",self._focus_search),("<Control-s>",self._save_key))]
+        def cleanup(event):
+            if event.widget is self:
+                for key,binding in bindings:
+                    topwin.unbind(key,binding)
+        self.bind("<Destroy>",cleanup)
+
+    def _layout(self,event):
+        width=min(px(348),max(px(260),round(.315*event.width)))
+        self.left.configure(width=width)
+        compact=event.height<px(425)
+        low=event.height<px(300)
+        gap=px(12 if event.width<px(900) else 24)
+        self.main.configure(padx=gap,pady=px(6 if compact else 16))
+        if (compact,low)!=(self.compact,self.low):
+            self.compact,self.low=compact,low
+            self.bottom.pack_configure(pady=px((4 if compact else 12,0)))
+            self._details()
+
+    def _heading(self,event=None):
+        item=self.active
+        heading=item.name if item else "新建 Skill"
+        self.title.configure(text=fit(heading,self.title_face,self.title.winfo_width()-px(6)))
+        if item:
+            # Keep the file and its parent visible when the base path is long.
+            prefix=f"{item.group}    /    "
+            room=self.meta.winfo_width()-self.meta_face.measure(prefix)-px(4)
+            self.meta.configure(text=prefix+fit(str(item.path)[::-1],self.meta_face,room)[::-1])
+        else:
+            self.meta.configure(text="Markdown    /    UTF-8    /    最大 1 MiB")
+
+    def _details(self):
+        self._heading()
+        if self.split or self.low:
+            self.details.pack_forget()
+            return
+        if not self.details.winfo_manager():
+            self.details.pack(fill="x",before=self.body)
+        if self.compact:
+            self.meta.pack_forget()
+        elif not self.meta.winfo_manager():
+            self.meta.pack(fill="x",pady=px((3,8)),before=self.intro)
+        limit=32 if self.compact else 100
+        summary=self.active.summary if self.active else "在下方粘贴说明，或从左侧导入 Markdown 文件。"
+        self.intro.configure(text=summary[:limit]+("…" if len(summary)>limit else ""))
+
+    def _save_key(self,_):
+        if self.winfo_ismapped():
+            self._save()
+            return "break"
+
+    def _focus_search(self,_):
+        if self.winfo_ismapped() and not self.split:
+            self.search.focus_set()
+            self.search.selection_range(0,"end")
+            return "break"
+
+    def _prompt(self):
+        if self.query.get() or self.search.focus_get() is self.search:
+            self.prompt.place_forget()
+        else:
+            self.prompt.place(x=px(6),rely=.5,anchor="w")
+
+    def _first(self,_):
+        ids=self.listing.get_children()
+        if ids:
+            self.listing.focus_set()
+            self.listing.focus(ids[0])
+            self.listing.selection_set(ids[0])
+            self.listing.see(ids[0])
+        return "break"
+
+    def _clear_filter(self):
+        self.group.set("全部")
+        self.query.set("")
+        self.search.focus_set()
+
+    def _draft_status(self):
+        draft=self.has_draft()
+        self.hint.configure(text="未保存  ·  Ctrl+S" if draft else "仅编辑副本",fg="#916018" if draft else MUTED)
 
     def _modified(self,_):
         if self.edit.edit_modified():
             self.edit.edit_modified(False)
-            self.hint.configure(text="草稿 · Ctrl+S 保存副本" if self.has_draft() else "编辑不改变原件")
+            self._draft_status()
 
     def _text(self):
         return self.edit.get("1.0","end-1c")
@@ -242,7 +399,7 @@ class Skills(ttk.Frame):
         self.generation+=1
         ticket=self.generation
         q=Queue()
-        self.count.configure(text="正在读取本机说明…")
+        self.count.configure(text="读取中…")
         def scan(extras):
             try:
                 q.put(_scan(self.folder,extras))
@@ -259,6 +416,8 @@ class Skills(ttk.Frame):
             if isinstance(result,Exception):
                 self.count.configure(text="未能刷新");self.notify(str(result));return
             self.items,self.skipped=result
+            if self.skipped and self.winfo_ismapped():
+                self.notify(f"读取本机 Skill 时已跳过 {self.skipped} 份")
             if not self.has_draft():
                 path=preferred or getattr(self.active,"path",None)
                 target=next((s for s in self.items if s.path==path),None)
@@ -270,6 +429,7 @@ class Skills(ttk.Frame):
         self.after(45,done)
 
     def _filter(self):
+        self._prompt()
         what=self.query.get().strip().casefold()
         self.listing.delete(*self.listing.get_children())
         for idx,item in enumerate(self.items):
@@ -278,11 +438,24 @@ class Skills(ttk.Frame):
             if what and what not in item.name.casefold() and what not in item.text.casefold():
                 continue
             iid=str(idx)
-            self.listing.insert("","end",iid=iid,text=item.caption)
+            self.listing.insert("","end",iid=iid,values=(item.group,item.list_title))
             if item.path==getattr(self.active,"path",None):
-                self.listing.selection_set(iid);self.listing.see(iid)
+                self.listing.focus(iid)
+                self.listing.selection_set(iid)
+                self.listing.see(iid)
         n=len(self.listing.get_children())
-        self.count.configure(text=f"本机技能  ·  {n} / {len(self.items)}"+(f"   已跳过 {self.skipped} 份" if self.skipped else ""))
+        count=f"{n} / {len(self.items)}" if n!=len(self.items) else f"{n} 份"
+        self.count.configure(text=count)
+        if n:
+            self.empty.place_forget()
+        else:
+            self.empty.place(relx=.5,rely=.35,anchor="center")
+            if self.items:
+                self.empty_label.configure(text="没有匹配的 Skill")
+                self.reset_filter.pack()
+            else:
+                self.empty_label.configure(text="未找到本机 Skill\n可导入文件或添加目录")
+                self.reset_filter.pack_forget()
 
     def _select(self,_):
         ids=self.listing.selection()
@@ -296,13 +469,11 @@ class Skills(ttk.Frame):
 
     def _show(self,item):
         self.active=item
-        self.title.configure(text=item.name if item else "新建 Skill")
-        self.meta.configure(text=str(item.path) if item else "粘贴或输入 Markdown")
-        limit=self.summary_length
-        self.intro.configure(text=(item.summary[:limit]+("…" if len(item.summary)>limit else "")) if item else "简介取自 description 或正文首段。")
+        self._details()
         self.baseline=item.text if item else ""
         self.edit.delete("1.0","end");self.edit.insert("1.0",self.baseline)
         self.edit.mark_set("insert","1.0");self.edit.yview_moveto(0);self.edit.edit_reset()
+        self._draft_status()
         if self.split:
             self._picks()
 
@@ -321,10 +492,14 @@ class Skills(ttk.Frame):
     def _compare(self):
         self.split=not self.split
         self.compare.configure(text="结束对照" if self.split else "并排对照")
+        self._details()
         if self.split:
-            self.left.grid_remove();self.body.columnconfigure(1,weight=1,uniform="side")
+            self.left.grid_remove()
+            self.edit_bar.pack(fill="x",before=self.edit.master)
+            self.body.columnconfigure(1,weight=1,uniform="side")
             self.other.grid(row=0,column=1,sticky="nsew",padx=px((10,0)));self._picks()
         else:
+            self.edit_bar.pack_forget()
             self.other.grid_remove();self.body.columnconfigure(1,weight=0,uniform="")
             self.left.grid()
 
@@ -338,8 +513,9 @@ class Skills(ttk.Frame):
 
     def _reference(self):
         idx=self.pick.current()
+        self.insert.configure(state="normal" if idx>=0 else "disabled")
         self.sample.configure(state="normal");self.sample.delete("1.0","end")
-        self.sample.insert("1.0",self.ref_items[idx].text if idx>=0 else "请先导入另一份说明文件。")
+        self.sample.insert("1.0",self.ref_items[idx].text if idx>=0 else "结束对照后，请先从左侧导入另一份说明文件。")
         self.sample.yview_moveto(0);self.sample.edit_reset();self.sample.configure(state="disabled")
 
     def _insert(self):
@@ -366,7 +542,7 @@ class Skills(ttk.Frame):
         dest=self.folder/(uuid.uuid4().hex+".md")
         _write(dest,text)
         self.baseline=self._text();self.group.set("全部");self.query.set("")
-        self.hint.configure(text="编辑不改变原件")
+        self._draft_status()
         self._reload(dest);self.notify("已保存副本 · 原件未变")
 
     def _save(self):

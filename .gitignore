@@ -9,6 +9,9 @@
 !/folio.py
 !/desktop.py
 !/display.py
+!/reading.py
+!/shelf.py
+!/check_ui.py
 !/portable_data.py
 !/portable_skills.py
 !/Reader.html

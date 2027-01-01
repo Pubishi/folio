@@ -39,6 +39,23 @@ def configure(root):
     style.configure('TEntry', font=(FACE, 11))
     style.configure('TCombobox', font=(FACE, 11))
     style.configure('Treeview', font=(FACE, 11), rowheight=px(33))
+    if 'clam' in style.theme_names() and sys.platform == 'win32':
+        style.theme_use('clam')
+        style.configure('.', font=(FACE, 10), background='white', foreground='#1d332e')
+        for control in ('TEntry', 'TCombobox'):
+            style.configure(control, font=(FACE, 10), padding=px((6, 4)),
+                            fieldbackground='white', background='white',
+                            lightcolor='white', darkcolor='white', bordercolor='#d5dfda',
+                            arrowcolor='#546d65', arrowsize=px(13))
+            style.map(control, bordercolor=[('focus', '#177561'), ('active', '#82aa9b')],
+                      fieldbackground=[('readonly', 'white')], background=[('readonly', 'white')],
+                      foreground=[('readonly', '#1d332e')], selectbackground=[('readonly', 'white')],
+                      selectforeground=[('readonly', '#1d332e')])
+        style.configure('TScrollbar', gripcount=0, arrowsize=px(11), borderwidth=0,
+                        background='#d0ddd6', troughcolor='#f6f9f7', arrowcolor='#71877e',
+                        bordercolor='#f6f9f7', darkcolor='#d0ddd6', lightcolor='#d0ddd6')
+        style.map('TScrollbar', background=[('active', '#a3bfb1')])
+        style.configure('Treeview', font=(FACE, 10), rowheight=px(33))
 
 
 def workarea(root):

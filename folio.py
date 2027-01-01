@@ -1,5 +1,5 @@
 """拾页 | Folio · desktop edition for Python 3.10+, no third-party libraries."""
-import sys,os,queue,re,datetime as dt,tkinter as tk,threading
+import os,queue,re,datetime as dt,tkinter as tk,threading,time
 from tkinter import ttk,messagebox,filedialog
 from pathlib import Path
 from portable_data import Store,safe_link
@@ -7,10 +7,12 @@ import desktop
 import display as ui
 from display import px, wrap
 
+from reading import LibraryView, btn, label, make_text, trim, KINDS, hint_label, rule
+from shelf import GREEN, INK, MUTED
+
 BASE=Path(__file__).resolve().parent
-GREEN='#106856'; INK='#213630'; SAGE='#dfefe7'; MUTED='#5d746b'; BG='#f5f8f6'
 F=ui.FACE
-KINDS=['全部','收藏','稍后读','灵感']
+
 def storage_home():
     system=Path(os.environ.get("LOCALAPPDATA",Path.home()/'.local'/'share'))
     # A remapped per-process profile can vanish after exit and may not support
@@ -18,30 +20,20 @@ def storage_home():
     isolated=desktop.WINDOWS and '#!sandbox.' in str(system).lower()
     if isolated:return BASE/'FolioData'
     return system/'Folio'/'portable-v1'
-def trim(text,n=34):
-    s=' '.join(text.split())
-    return s[:n]+('…' if len(s)>n else '')
 def phrase(text):
     parts=[p.strip(" *-•>") for p in re.split(r'[\r\n\t|#]+|  +|\*\*|__|\x60',text) if p.strip(" *-•>")]
     return next((p for p in parts if len(p)>=14),max(parts or [text.strip()],key=len))[:30].strip()
 
-def btn(parent,caption,command,primary=False,light=False):
-    return tk.Button(parent,text=caption,command=command,bg=GREEN if primary else (parent['bg'] if light else '#eef3ef'),fg='white' if primary else INK,activebackground=SAGE,activeforeground=GREEN,relief='flat',bd=0,cursor='hand2',font=(F,11),padx=px(11),pady=px(7))
-def label(p,s='',size=10,fg=INK,bold=False,**kw):
-    return tk.Label(p,text=s,font=(F,size+1,'bold' if bold else 'normal'),bg=p['bg'],fg=fg,anchor='w',**kw)
-def make_text(p,h=4,size=11):
-    return tk.Text(p,height=h,width=10,font=(F,size+1),wrap='word',bg='white',fg=INK,relief='flat',padx=px(9),pady=px(7),spacing2=px(5),spacing3=px(4),highlightthickness=px(1),highlightbackground='#dae3de',highlightcolor=GREEN,undo=True)
-
-class App:
+class App(LibraryView):
     def __init__(self,w,folder,test=False):
         self.w=w; self.data=Store(folder);self.events=queue.Queue();self.cur=None;self.dlg=None;self.skills=None;self.toast=None;self.bad=[];self.waiting=False
         self.ready=[];self.history=[];self.checkwin=None;self.tracebox=None
+        self.trials=None
+        self.mode_changed=0
         self.sandbox=Path(folder)==BASE/'FolioData'
-        w.title('拾页   ·   Folio 0.3'+('    [工作区]' if self.sandbox else ''))
+        w.title('拾页   ·   Folio 0.4'+('    [工作区]' if self.sandbox else ''))
         ui.configure(w)
-        width,height=ui.size(w,1120,770,770,535)
-        self.short=height<px(535)
-        self.low=height<px(390)
+        width,height=ui.size(w,1160,764,730,480)
         self.read_size=self.data.read_font_size()
         self.reader=None
         w.configure(bg='white')
@@ -49,76 +41,31 @@ class App:
             try:w.iconbitmap(str(BASE/'Folio.ico'))
             except tk.TclError:pass
         w.protocol("WM_DELETE_WINDOW",self.close)
-        top=tk.Frame(w,bg='white',padx=px(14),pady=px(3 if self.short else 10));top.pack(fill='x')
-        brand=label(top,'拾页',17,GREEN,True);brand.pack(side='left')
-        wordmark=label(top,' FOLIO',10,MUTED,True);wordmark.pack(side='left',padx=px((1,22)))
-        self.tabs=[]
-        for i,n in enumerate(['对话收藏','Skill 工作台','备份与迁移']):
-            b=btn(top,n,lambda i=i:self.tab(i),light=True);b.pack(side='left',padx=px(2));self.tabs.append(b)
-        capture=btn(top,'从剪贴板收藏',self.from_clip,True);capture.pack(side='right')
-        manual=btn(top,'手动收藏',lambda:self.edit(None),light=True);manual.pack(side='right',padx=px(2))
-        diag=btn(top,'连接检查',self.inspect,light=True);diag.pack(side='right')
-        def resize_top(available):
-            narrow=available<px(900)
-            tiny=available<px(735)
-            if narrow: wordmark.pack_forget()
-            elif not wordmark.winfo_manager(): wordmark.pack(side='left',padx=px((1,22)),after=brand)
-            for button in self.tabs+[capture,manual,diag]:
-                button.configure(padx=px(5 if tiny else 7 if narrow else 11),pady=px(3 if self.short else 7))
-            brand.configure(text='拾页' if not tiny else '',font=(F,15 if narrow else 18,'bold'))
-            capture.configure(text='剪贴板收藏' if tiny else '从剪贴板收藏')
-            diag.configure(text='检查' if tiny else '连接检查')
-        resize_top(width)
-        top.bind('<Configure>',lambda event:resize_top(event.width))
-        tk.Frame(w,bg='#e0e8e3',height=px(1)).pack(fill='x')
-        foot=tk.Frame(w,bg=BG,padx=px(15),pady=px(2 if self.short else 6));foot.pack(fill='x',side='bottom')
-        self.status=wrap(label(foot,'',9,MUTED,justify='left'));self.status.pack(fill='x',expand=True)
-        self.frames=[tk.Frame(w,bg='white') for i in range(3)]
-        lib=self.frames[0]
-        rail=tk.Frame(lib,bg=BG,width=px(350),padx=px(10),pady=px(6 if self.short else 14));rail.pack(side='left',fill='y');rail.pack_propagate(False)
-        self.q=tk.StringVar();self.group=tk.StringVar(value='全部项目');self.kind='全部'
-        label(rail,'搜索原文、标题或笔记',9,MUTED).pack(fill='x',pady=px((0,4)))
-        self.box=ttk.Entry(rail,textvariable=self.q);self.box.pack(fill='x',ipady=px(5))
-        r=tk.Frame(rail,bg=BG);r.pack(fill='x',pady=px(10));self.filters={}
-        for k in KINDS:
-            b=btn(r,k,lambda k=k:self.filter(k),light=True);b.config(padx=px(6));b.pack(side='left',expand=True,fill='x');self.filters[k]=b
-        bar=tk.Frame(rail,bg=BG);bar.pack(fill='x')
-        self.n=label(bar,'',9,MUTED);self.n.pack(side='right',padx=px(5))
-        self.project=ttk.Combobox(bar,textvariable=self.group,state='readonly',width=18)
-        self.project.pack(fill='x',expand=True,ipady=px(3));self.project.bind('<<ComboboxSelected>>',lambda e:self.refresh())
-        self.q.trace_add('write',lambda *_:self.refresh())
-        style=ttk.Style(w);style.configure('Clips.Treeview',rowheight=px(49),font=(F,11),background=BG,fieldbackground=BG,foreground=INK,borderwidth=0)
-        style.map('Clips.Treeview',background=[('selected',SAGE)],foreground=[('selected',GREEN)])
-        self.tree=ttk.Treeview(rail,columns=('what','title'),show='',selectmode='browse',style='Clips.Treeview')
-        for key,n in [('what',76),('title',220)]:self.tree.column(key,width=px(n),stretch=(key=='title'))
-        scroll=ttk.Scrollbar(rail,command=self.tree.yview);scroll.pack(fill='y',side='right',pady=px((10,0)))
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(fill='both',expand=True,pady=px((10,0)))
-        self.tree.bind('<<TreeviewSelect>>',lambda e:self.select())
-        self.tree.bind('<Double-1>',lambda e:self.jump() if self.tree.identify_row(e.y) else None)
-        self.right=tk.Frame(lib,bg='white',padx=px(27),pady=px(22));self.right.pack(fill='both',expand=True)
-        def size_lib(wide,high):
-            rail.configure(width=min(px(350), max(px(250),round(.335*wide))))
-            self.right.configure(padx=px(10 if wide<px(880) else 24),pady=px(4 if self.short else 10 if high<px(535) else 18))
-        size_lib(width,height)
-        lib.bind('<Configure>',lambda e:size_lib(e.width,e.height))
-        for sequence,step in [('<Control-plus>',1),('<Control-equal>',1),('<Control-minus>',-1),('<Control-0>',0)]:
-            self.w.bind(sequence,lambda e,step=step:self.zoom(step) if lib.winfo_ismapped() and not self.dlg else None)
-        self.w.bind('<Control-f>',lambda e:self.box.focus_set() if lib.winfo_ismapped() and not self.dlg else None)
-        self.tab(0);self.refresh()
+        self.hints = [
+            'Ctrl + Alt + D  收藏选区       ·       Ctrl + Alt + J  打开拾页       ·       Ctrl + Alt + H  定位原文'
+            if desktop.WINDOWS else '本机保存    ·    复制原文后点「从剪贴板收藏」',
+            '仅扫描本机说明文件，保存副本不会修改原文件。',
+            '导出文件未加密，请保存在私人位置。']
+        self.build_views(width, height)
         if not test:
             desktop.listen(self.events);w.after(80,self.poll)
     def zoom(self,step):
         if self.reader and self.reader.winfo_exists():
             self.read_size=min(28,max(10,self.read_size+step)) if step else 13
             self.reader.config(font=(F,self.read_size))
+            self.size_label.configure(text=str(self.read_size))
             try:
                 self.data.set_font_size(self.read_size)
             except OSError:
                 self.say('本次字号已调整，未能保存到本机。')
                 return
             self.say(f'正文字号 {self.read_size} 磅    ·    Ctrl + 加减号调整，Ctrl + 0 还原')
-    def say(self,s):self.status.config(text=trim(str(s),112))
+    def say(self,s):
+        if self.bad and s==self.hints[0]:
+            s=self.shortcut_warning()
+        if self.trials is not None:
+            s='试收藏中，划选不入库  ·  '+s
+        self.status.config(text=trim(str(s),112))
     def log(self,s):
         self.history.append(dt.datetime.now().strftime('%H:%M:%S')+'   '+s)
         self.history=self.history[-30:]
@@ -126,112 +73,105 @@ class App:
             self.tracebox.config(state='normal');self.tracebox.delete('1.0','end')
             self.tracebox.insert('1.0',self.report());self.tracebox.config(state='disabled')
     def report(self):
-        return '\n'.join(['快捷键   Ctrl + Alt + '+(' / '.join(self.ready) or '暂无可用')]+
+        return '\n'.join(['快捷键   '+('Ctrl + Alt + '+' / '.join(self.ready) if self.ready else '暂无可用')]+
             (['注册失败   '+' / '.join(self.bad)] if self.bad else [])+
+            (['Windows 拒绝注册。请退出受限实例，从桌面打开拾页。'] if any('(5)' in b for b in self.bad) else [])+
+            (['其他程序已占用部分快捷键。请检查是否重复启动。'] if any('(1409)' in b for b in self.bad) else [])+
             (['工作区实例，数据在程序目录的 FolioData 文件夹。'] if self.sandbox else [])+
             ['','本次运行的最近操作']+list(reversed(self.history)))
     def inspect(self):
-        if self.checkwin and self.checkwin.winfo_exists():self.checkwin.lift();return
+        if self.checkwin and self.checkwin.winfo_exists():
+            self.checkwin.deiconify();self.checkwin.lift();return
         d=self.checkwin=tk.Toplevel(self.w);d.title('拾页 · 连接检查');d.configure(bg='white',padx=px(18),pady=px(14))
-        ui.size(d,600,490,455,325)
+        ui.size(d,640,530,470,355)
+        d.protocol('WM_DELETE_WINDOW',self.close_check)
+        d.bind('<Escape>',lambda e:self.close_check())
         label(d,'客户端连接检查',14,GREEN,True).pack(fill='x')
-        wrap(label(d,'在 ChatGPT 或 Dot 里划选一段文字，按 Ctrl + Alt + D。\n打开拾页点「回到原文」，最后确认原文是否高亮。',10,MUTED,justify='left')).pack(fill='x',pady=px(9))
+        hint=('打开试收藏后，回到 ChatGPT 或 Dot 选中文字，按 Ctrl + Alt + D。\n选择一条试收藏，再点「试跳原文」，确认原句是否高亮。'
+              if 'D' in self.ready else '划选快捷键不可用。先复制文字，再点「从剪贴板收藏」。')
+        hint_label(d,hint).pack(fill='x',pady=px(9))
+        if 'D' in self.ready:
+            tools=tk.Frame(d,bg='white')
+            tools.pack(fill='x',pady=px((0,8)))
+            self.trial_btn=btn(tools,'开始试收藏',self.toggle_trial)
+            self.trial_btn.pack(side='left')
+            self.trial_jump=btn(tools,'试跳原文',self.jump_trial,True)
+            self.trial_jump.pack(side='right')
+            self.trial_jump.configure(state='disabled')
+            self.trial_list=ttk.Combobox(tools,state='disabled',width=1)
+            self.trial_list.set('仅本次检查有效，不写入收藏夹')
+            self.trial_list.pack(fill='x',expand=True,padx=px(8))
         btn(d,'复制诊断摘要',lambda:self.clip(self.report()),True).pack(side='bottom',anchor='e')
         label(d,'只显示本次操作步骤，不含原文、网址或窗口标题。',9,MUTED).pack(side='bottom',fill='x')
         self.tracebox=make_text(d,8,10);self.tracebox.pack(fill='both',expand=True,pady=px((0,8)))
         self.tracebox.insert('1.0',self.report());self.tracebox.config(state='disabled')
+    def toggle_trial(self):
+        self.mode_changed=time.monotonic()
+        if self.waiting:
+            self.waiting.set()
+            self.waiting=False
+            self.log('切换试收藏模式，已停止上一次定位')
+        if self.trials is None:
+            self.trials=[]
+            self.trial_btn.configure(text='结束试收藏')
+            self.trial_list.set('等待划选，关闭检查窗口即清空')
+            self.log('试收藏已开启，临时保留最近 5 条，不写入收藏夹')
+        else:
+            self.trials=None
+            self.trial_btn.configure(text='开始试收藏')
+            self.trial_list.configure(state='disabled',values=())
+            self.trial_list.set('仅本次检查有效，不写入收藏夹')
+            self.trial_jump.configure(state='disabled')
+            self.log('已结束试收藏，临时选区已清空')
+        self.say(self.hints[self.active_tab])
+    def close_check(self):
+        if self.trials is not None:self.toggle_trial()
+        self.checkwin.destroy()
+        self.checkwin=None
+    def record_trial(self,row):
+        self.trials.append(dict(row,Anchor=phrase(row['Text'])))
+        self.trials=self.trials[-5:]
+        names=[]
+        for i,clip in enumerate(self.trials,1):
+            source='Dot' if clip['Source']=='Dot' else '客户端'
+            state='有链接' if clip['Link'] else '无链接'
+            names.append(f"{i}   {source}   ·   {len(clip['Text'])} 字符   ·   {state}")
+        self.trial_list.configure(state='readonly',values=names)
+        self.trial_list.current(len(names)-1)
+        self.trial_jump.configure(state='normal')
+        self.log('试收藏已接收   '+names[-1])
+        self.popup('试收藏成功，未写入收藏夹。'+('已关联对话。' if row['Link'] else '未取得链接，请在原对话定位。'))
+    def jump_trial(self,here=None):
+        if not self.trials or self.trial_list.current()<0:
+            self.say('请先试收藏一段文字。');return
+        self.jump(here,trial=self.trials[self.trial_list.current()])
     def clip(self,s):
         self.w.clipboard_clear();self.w.clipboard_append(s);self.w.update_idletasks();self.say('已复制')
     def tab(self,i):
-        for j,b in enumerate(self.tabs):
-            b.config(fg=GREEN if i==j else INK,bg=SAGE if i==j else 'white');self.frames[j].pack_forget()
+        self.active_tab = i
+        if self.focus_mode:
+            self._focus(False)
+        for j, b in enumerate(self.tabs):
+            b.config(fg=GREEN if i==j else MUTED, font=(F,10,'bold' if i==j else 'normal'))
+            self.lines[j].configure(bg=GREEN if i==j else 'white')
+            self.frames[j].pack_forget()
         p=self.frames[i];p.pack(fill='both',expand=True)
         if i==1 and self.skills is None:
             from portable_skills import Skills
             self.skills=Skills(p,self.data.root,self.say);self.skills.pack(fill='both',expand=True)
         if i==2:self.backup(p)
-        self.say(['Ctrl + Alt + D  收藏选区      ·      Ctrl + Alt + J  打开拾页      ·      Ctrl + Alt + H  定位所选收藏' if desktop.WINDOWS else '本机保存    ·    在本平台请复制后手动收藏','使用本地副本，原文件保持不变','明文保存，请妥善保管备份'][i])
+        self.say(self.hints[i])
         if self.bad:self.show_bad()
+    def shortcut_warning(self):
+        return '快捷键未注册   Ctrl + Alt + '+' / '.join(self.bad)+'   ·   请查看「连接检查」'
     def show_bad(self):
-        self.say('快捷键未注册   Ctrl + Alt + '+' / '.join(self.bad)+'   ·   复制原文后点「从剪贴板收藏」')
+        self.say(self.shortcut_warning())
+        if hasattr(self,'shortcut_rows'):
+            for key,row in self.shortcut_rows.items():
+                if any(failure.startswith(key+' ') for failure in self.bad) and row.winfo_exists():
+                    row.pack_forget()
         if not self.cur and hasattr(self,'tips') and self.tips.winfo_exists():
             self.tips.config(text='当前有快捷键不可用。先复制文字，再点「从剪贴板收藏」。\n\n如需关联原文，在原对话按 Ctrl + Alt + L 复制链接，再回来点「补链接」。')
-    def filter(self,k):self.kind=k;self.refresh()
-    def refresh(self,pick=None,reset=False):
-        if reset:
-            self.kind='全部';self.group.set('全部项目')
-            if self.q.get():self.q.set('')
-        q=self.q.get().strip().casefold().split()
-        for k,b in self.filters.items():b.config(bg=SAGE if k==self.kind else BG,fg=GREEN if k==self.kind else MUTED)
-        self.groups=sorted({c['Project'] for c in self.data.clips if c['Project']})
-        self.project['values']=['全部项目',*self.groups]
-        if self.group.get() not in self.groups:self.group.set('全部项目')
-        group=self.group.get()
-        rows=[c for c in self.data.clips if (group=='全部项目' or c['Project']==group) and (self.kind=='全部' or self.kind==c['Kind']) and all(t in ' '.join(c[x] for x in ['Title','Text','Note','Source','Project']).casefold() for t in q)]
-        if self.kind=='稍后读':rows.sort(key=lambda c:c['Read'])
-        self.rows={c['Id']:c for c in rows}
-        self.tree.delete(*self.tree.get_children())
-        for c in rows:
-            self.tree.insert('','end',iid=c['Id'],values=(('✓ ' if c['Read'] else '')+c['Kind'],trim(c['Title'] or c['Text'],16)))
-        self.n.config(text=f'{len(rows)} 条')
-        wanted=pick or (self.cur or {}).get('Id')
-        if rows:
-            target=wanted if wanted in self.rows else rows[0]['Id']
-            self.tree.selection_set(target);self.tree.see(target)
-        self.select()
-    def select(self):
-        ids=self.tree.selection();c=self.rows.get(ids[0]) if ids else None
-        if c is not None and c is self.cur:return
-        self.cur=c
-        p=self.right
-        for child in p.winfo_children():child.destroy()
-        if not c:
-            p=ui.scroll_page(p)
-            label(p,'快速开始',10,GREEN,True).pack(fill='x',pady=px((28,8)))
-            label(p,'收藏一段，随时回来读。' if not self.data.clips else '没有匹配的收藏',18,INK,True).pack(fill='x')
-            tips='在 ChatGPT 或 Dot 的桌面窗口里选中文字，按 Ctrl + Alt + D。\\n\\n没取得链接时，原文仍会保留。选中这条收藏，切回原对话，再按 Ctrl + Alt + H 定位。\\n\\n快捷键使用系统剪贴板。使用期间保持拾页运行，可以最小化。' if desktop.WINDOWS else '复制一段原文后点「手动收藏」。导入 Windows 的 ZIP 可继续整理资料。全局快捷键仅限 Windows。'
-            self.tips=wrap(label(p,tips.replace('\\n','\n'),11,MUTED,justify='left',wraplength=px(505)))
-            self.tips.pack(fill='x',pady=px(22))
-            if self.bad:self.show_bad()
-            btn(p,'从剪贴板收藏',self.from_clip,True).pack(anchor='w')
-            return
-        bar=tk.Frame(p,bg='white');bar.pack(fill='x')
-        btn(bar,'编辑',lambda:self.edit(c),light=True).pack(side='right')
-        for sign,step in [('A＋',1),('A－',-1)]:
-            b=btn(bar,sign,lambda k=step:self.zoom(k),light=True)
-            b.configure(padx=px(6),fg=GREEN)
-            b.pack(side='right')
-        heading=c['Title'] or c['Text']
-        label(bar,trim(heading,20) if self.short else c['Kind']+'    /    '+trim(c['Project'] or '未分组',25),10,GREEN,True).pack(fill='x',expand=True)
-        if not self.short:
-            head=label(p,trim(heading,40),16,INK,True,justify='left',wraplength=px(485));head.pack(fill='x',pady=px((8,5)))
-            wrap(head)
-        date=dt.datetime.strptime(c['Created'][:-2],'%Y-%m-%dT%H:%M:%S.%f').replace(tzinfo=dt.timezone.utc).astimezone().strftime('%Y.%m.%d   %H:%M')
-        if not self.low:
-            label(p,date+'      '+trim(c['Source'] or '手动收藏',35),9,MUTED).pack(fill='x',pady=px((0,3 if self.short else 14)))
-        buttons=tk.Frame(p,bg='white');buttons.pack(side='bottom',fill='x',pady=px((4 if self.short else 14,0)))
-        btn(buttons,'回到原文 ↗' if c['Link'] else '定位方法',self.jump,True).pack(side='right')
-        btn(buttons,'复制原文',lambda:self.clip(c['Text'])).pack(side='left')
-        btn(buttons,'标为未读' if c['Read'] else '标为已读',lambda:self.save({**c,'Read':not c['Read']})).pack(side='left',padx=px(6))
-        btn(buttons,'删除',self.remove,light=True).pack(side='left')
-        def fit_actions(e):
-            for child in buttons.winfo_children():
-                child.configure(padx=px(4 if e.width<px(400) else 9))
-        buttons.bind('<Configure>',fit_actions)
-        box=tk.Frame(p,bg=BG,padx=px(9),pady=px(2 if self.short else 7));box.pack(side='bottom',fill='x',pady=px((3 if self.short else 10,0)))
-        btn(box,'复制短句',lambda:self.clip(c['Anchor'])).pack(side='right')
-        if not c['Link']:btn(box,'补链接',self.attach,light=True).pack(side='right')
-        label(box,'对话链接已保存' if c['Link'] else '无链接 · 请切回原对话定位',9,GREEN,True).pack(fill='x')
-        label(box,trim(c['Anchor'],31),9,MUTED).pack(fill='x')
-        if self.short:
-            for row in (bar,buttons,box):
-                for widget in row.winfo_children():
-                    if isinstance(widget,tk.Button):widget.configure(pady=px(2),padx=px(4))
-        self.reader=t=make_text(p,4,self.read_size-1);t.config(highlightthickness=px(0),padx=px(0),spacing2=px(7),spacing3=px(6))
-        sb=ttk.Scrollbar(p,command=t.yview);sb.pack(side='right',fill='y');t.configure(yscrollcommand=sb.set)
-        t.pack(fill='both',expand=True)
-        if c['Note']:t.tag_config('note',foreground='#906632',background='#fff8e9');t.insert('end','笔记  ·  '+c['Note']+'\n\n','note')
-        t.insert('end',c['Text']);t.config(state='disabled')
     def from_clip(self):
         try:
             text=self.w.clipboard_get().strip()
@@ -269,11 +209,13 @@ class App:
         def cancel():self.dlg=None;d.destroy()
         d.protocol("WM_DELETE_WINDOW",cancel);d.bind('<Escape>',lambda e:cancel())
         actions=tk.Frame(d,bg='white');actions.pack(side='bottom',fill='x',pady=px((11,0)))
+        label(actions,'Ctrl + Enter 保存',9,MUTED).pack(side='left')
         form=ui.scroll_page(d)
         def entry(title,key):
             wrap(label(form,title,9,MUTED)).pack(fill='x',pady=px((7,3)))
             x=ttk.Entry(form);x.pack(fill='x',ipady=px(3));x.insert(0,c.get(key,''));return x
-        label(form,'原文',10,INK,True).pack(fill='x')
+        label(form,'编辑收藏' if old else '手动收藏',15,INK,True).pack(fill='x',pady=px((0,8)))
+        label(form,'原文',10,GREEN,True).pack(fill='x')
         text=make_text(form,4,11);text.pack(fill='both',expand=True,pady=px((3,0)));text.insert('1.0',c.get('Text',''))
         title=entry('标题   ·   留空自动生成','Title')
         row=tk.Frame(form,bg='white');row.pack(fill='x',pady=px((9,0)))
@@ -305,10 +247,10 @@ class App:
         for child in host.winfo_children():child.destroy()
         p=ui.scroll_page(host);p.configure(padx=px(28),pady=px(18))
         label(p,'备份与迁移',18,INK,True).pack(fill='x')
-        label(p,'仅保存在本机，导出文件未加密。请通过可信渠道转移到其他设备。',10,MUTED).pack(fill='x',pady=px((6,20)))
+        hint_label(p,'收藏和笔记保存在这台电脑上。导出文件未加密，请通过可信渠道转移。').pack(fill='x',pady=px((6,20)))
         g=tk.Frame(p,padx=px(19),pady=px(18),bg='#eef6f0');g.pack(fill='x')
         n=sum(1 for _ in self.data.skills.glob('*.md'))
-        label(g,f'换电脑    ·    {len(self.data.clips)} 条收藏，{n} 份 Skill 副本',12,GREEN,True).pack(fill='x')
+        label(g,f'迁移到新设备      {len(self.data.clips)} 条收藏  ·  {n} 份 Skill 副本',12,GREEN,True).pack(fill='x')
         wrap(label(g,'ZIP 包含选文、笔记、原对话链接、项目和保存的 Skill 文本副本。导入时去重，有冲突的内容分别保留。不会自动同步删除、聊天记录或插件。',10,MUTED,wraplength=px(685),justify='left')).pack(fill='x',pady=px(10))
         act=tk.Frame(g,bg=g['bg']);act.pack(fill='x')
         def saveas(ext):
@@ -329,9 +271,10 @@ class App:
                 except Exception as exc:messagebox.showerror('无法导入',str(exc))
         btn(act,'导出迁移包',lambda:saveas('zip'),True).pack(side='left')
         btn(act,'导入并合并',load).pack(side='left',padx=px(10))
-        label(p,'手机与其他设备',13,INK,True).pack(fill='x',pady=px((20,6)))
+        label(p,'离线阅读',13,INK,True).pack(fill='x',pady=px((20,6)))
         wrap(label(p,'离线阅读版支持搜索和筛选。在支持 JavaScript 的浏览器打开；原对话仍需要相应的账号和设备权限。',10,MUTED,wraplength=px(720),justify='left')).pack(fill='x')
         btn(p,'导出离线网页',lambda:saveas('html')).pack(anchor='w',pady=px(12))
+        rule(p,pady=px(6))
         label(p,'本机数据位置',11,GREEN,True).pack(fill='x',pady=px((7,5)))
         wrap(label(p,str(self.data.root),9,MUTED,wraplength=px(700),justify='left')).pack(fill='x')
     def popup(self,s,c=None):
@@ -354,7 +297,7 @@ class App:
         t.geometry(f'{width}x{height}+{max(x0,x1-width-px(20))}+{max(y0,y1-height-px(20))}')
         t.deiconify();t.after(6700,t.destroy)
     def reveal(self):
-        self.w.deiconify();self.w.lift();self.tab(0);self.box.focus_set()
+        self.w.deiconify();self.w.lift();self.tab(0);self.search_focus()
     def fallback(self,s):
         try:self.clip(s)
         except tk.TclError:
@@ -365,9 +308,9 @@ class App:
         ticket.set();self.waiting=False
         self.log('查找超时，已恢复快捷键')
         self.popup('定位超时。已停止自动查找，可复制短句手动定位。')
-    def jump(self,here=None):
+    def jump(self,here=None,trial=None):
         if self.waiting:return
-        c=self.cur
+        c=trial if trial is not None else self.cur
         if not c:self.popup('请在拾页中先选中需要定位的收藏。');return
         if here is None and not c['Link']:
             self.log('未保存链接，需切回原对话')
@@ -406,16 +349,22 @@ class App:
                     else:self.fallback(term)
                     continue
                 if self.dlg:continue
+                payload,pressed=payload
+                if op in (1,3) and pressed<self.mode_changed:continue
                 if self.waiting:
                     self.waiting.set();self.waiting=False;self.log('新操作已取消上一次定位')
                 if op==2:self.reveal()
-                elif op==3:self.jump(payload)
+                elif op==3:
+                    if self.trials is not None:self.jump_trial(payload)
+                    else:self.jump(payload)
                 elif op==1:
                     self.log('收到收藏快捷键')
                     try:row=desktop.capture(self.w,payload)
                     except ValueError as e:self.log(str(e));raise
                     self.log('取得新选区  ·  '+('识别为 Dot 窗口' if row['Source']=='Dot' else '客户端窗口'))
                     self.log('取得客户端链接' if row['Link'].startswith('codex:') else '取得网页链接' if row['Link'] else '未取得可识别的对话链接')
+                    if self.trials is not None:
+                        self.record_trial(row);continue
                     c=next((x for x in self.data.clips if all(x[k]==row[k] for k in ['Text','Source','Link'])),None)
                     if c:self.refresh(c['Id'],True);msg='已在收藏夹'
                     else:c=self.save(dict(row,Title=trim(row['Text']),Anchor=phrase(row['Text'])),True);msg='已收藏'
