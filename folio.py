@@ -1,6 +1,6 @@
 """拾页 | Folio · desktop edition for Python 3.10+, no third-party libraries."""
 import os,queue,re,datetime as dt,tkinter as tk,threading,time
-from tkinter import ttk,messagebox,filedialog
+from tkinter import ttk,messagebox
 from pathlib import Path
 from portable_data import Store,safe_link
 import desktop
@@ -24,15 +24,44 @@ def phrase(text):
     parts=[p.strip(" *-•>") for p in re.split(r'[\r\n\t|#]+|  +|\*\*|__|\x60',text) if p.strip(" *-•>")]
     return next((p for p in parts if len(p)>=14),max(parts or [text.strip()],key=len))[:30].strip()
 
+class Events(queue.Queue):
+    """Coalesce worker and native messages without an idle polling timer."""
+
+    def __init__(self):
+        super().__init__()
+        self.signal = threading.Event()
+        self.stopped = False
+
+    def connect(self, root, poll):
+        root.bind('<<FolioEvents>>', lambda _:poll())
+        def notify():
+            while self.signal.wait():
+                self.signal.clear()
+                if self.stopped:return
+                try:
+                    root.event_generate('<<FolioEvents>>', when='tail')
+                except (RuntimeError,tk.TclError):
+                    return
+        threading.Thread(target=notify,daemon=True).start()
+
+    def disconnect(self):
+        self.stopped=True
+        self.signal.set()
+
+    def put(self, item, block=True, timeout=None):
+        super().put(item, block, timeout)
+        self.signal.set()
+
 class App(LibraryView):
     def __init__(self,w,folder,test=False):
-        self.w=w; self.data=Store(folder);self.events=queue.Queue();self.cur=None;self.dlg=None;self.skills=None;self.toast=None;self.bad=[];self.waiting=False
+        self.w=w; self.data=Store(folder);self.events=Events();self.cur=None;self.dlg=None;self.skills=None;self.toast=None;self.bad=[];self.waiting=False
+        self.tray=None;self.poll_timer=None;self.jump_timer=None;self.closing=False
         self.ready=[];self.history=[];self.checkwin=None;self.tracebox=None
         self.trials=None
         self.mode_changed=0
         self.web_search=False
         self.sandbox=Path(folder)==BASE/'FolioData'
-        w.title('拾页   ·   Folio 0.4.1'+('    [工作区]' if self.sandbox else ''))
+        w.title('拾页   ·   Folio 0.4.2'+('    [工作区]' if self.sandbox else ''))
         ui.configure(w)
         width,height=ui.size(w,1160,764,730,480)
         self.read_size=self.data.read_font_size()
@@ -41,7 +70,7 @@ class App(LibraryView):
         if desktop.WINDOWS:
             try:w.iconbitmap(str(BASE/'Folio.ico'))
             except tk.TclError:pass
-        w.protocol("WM_DELETE_WINDOW",self.close)
+        w.protocol("WM_DELETE_WINDOW",self.hide if desktop.WINDOWS else self.close)
         self.hints = [
             'Ctrl + Alt + D  收藏选区       ·       Ctrl + Alt + J  打开拾页       ·       Ctrl + Alt + H  定位原文'
             if desktop.WINDOWS else '本机保存    ·    复制原文后点「从剪贴板收藏」',
@@ -49,7 +78,18 @@ class App(LibraryView):
             '导出文件未加密，请保存在私人位置。']
         self.build_views(width, height)
         if not test:
-            desktop.listen(self.events);w.after(80,self.poll)
+            if desktop.WINDOWS:
+                try:
+                    from win_tray import Tray
+                    self.tray=Tray(self.events)
+                except (OSError,ImportError,AttributeError):
+                    self.log('托盘不可用，关闭时将最小化到任务栏')
+            threaded=w.tk.call('info','exists','tcl_platform(threaded)')
+            if desktop.WINDOWS and threaded and w.tk.getboolean(w.tk.call('set','tcl_platform(threaded)')):
+                self.events.connect(w,self.poll)
+            else:
+                self.poll_timer=w.after(150,self.poll)
+            desktop.listen(self.events)
     def zoom(self,step):
         if self.reader and self.reader.winfo_exists():
             self.read_size=min(28,max(10,self.read_size+step)) if step else 13
@@ -75,6 +115,7 @@ class App(LibraryView):
             self.tracebox.insert('1.0',self.report());self.tracebox.config(state='disabled')
     def report(self):
         return '\n'.join(['快捷键   '+('Ctrl + Alt + '+' / '.join(self.ready) if self.ready else '暂无可用')]+
+            (['系统托盘   已就绪，关闭窗口后仍可用快捷键。' if self.tray and self.tray.added else '系统托盘   暂不可用，关闭窗口时会尝试最小化。'] if desktop.WINDOWS else [])+
             (['注册失败   '+' / '.join(self.bad)] if self.bad else [])+
             (['Windows 拒绝注册。请退出受限实例，从桌面打开拾页。'] if any('(5)' in b for b in self.bad) else [])+
             (['其他程序已占用部分快捷键。请检查是否重复启动。'] if any('(1409)' in b for b in self.bad) else [])+
@@ -104,13 +145,13 @@ class App(LibraryView):
             self.trial_list.pack(fill='x',expand=True,padx=px(8))
         btn(d,'复制诊断摘要',lambda:self.clip(self.report()),True).pack(side='bottom',anchor='e')
         label(d,'只显示本次操作步骤，不含原文、网址或窗口标题。',9,MUTED).pack(side='bottom',fill='x')
-        self.tracebox=make_text(d,8,10);self.tracebox.pack(fill='both',expand=True,pady=px((0,8)))
+        self.tracebox=make_text(d,8,10);self.tracebox.configure(undo=False)
+        self.tracebox.pack(fill='both',expand=True,pady=px((0,8)))
         self.tracebox.insert('1.0',self.report());self.tracebox.config(state='disabled')
     def toggle_trial(self):
         self.mode_changed=time.monotonic()
         if self.waiting:
-            self.waiting.set()
-            self.waiting=False
+            self.stop_jump()
             self.log('切换试收藏模式，已停止上一次定位')
         if self.trials is None:
             self.trials=[]
@@ -128,7 +169,7 @@ class App(LibraryView):
     def close_check(self):
         if self.trials is not None:self.toggle_trial()
         self.checkwin.destroy()
-        self.checkwin=None
+        self.checkwin=self.tracebox=None
     def record_trial(self,row):
         self.trials.append(dict(row,Anchor=phrase(row['Text'])))
         self.trials=self.trials[-5:]
@@ -208,7 +249,7 @@ class App(LibraryView):
         c=old or {};d=tk.Toplevel(self.w);self.dlg=d;d.title('编辑收藏' if old else '手动收藏');d.transient(self.w);d.configure(bg='white',padx=px(20),pady=px(15))
         ui.size(d,630,710,470,415)
         def cancel():
-            if self.waiting:self.waiting.set();self.waiting=False
+            self.stop_jump()
             self.dlg=None;d.destroy()
         d.protocol("WM_DELETE_WINDOW",cancel);d.bind('<Escape>',lambda e:cancel())
         actions=tk.Frame(d,bg='white');actions.pack(side='bottom',fill='x',pady=px((11,0)))
@@ -255,6 +296,7 @@ class App(LibraryView):
         d.bind('<Control-Return>',lambda e:commit());d.grab_set();text.focus_set()
 
     def backup(self,host):
+        from tkinter import filedialog
         for child in host.winfo_children():child.destroy()
         p=ui.scroll_page(host);p.configure(padx=px(28),pady=px(18))
         label(p,'备份与迁移',18,INK,True).pack(fill='x')
@@ -307,16 +349,45 @@ class App(LibraryView):
         width=min(px(374),x1-x0);height=min(t.winfo_reqheight()+px(5),y1-y0)
         t.geometry(f'{width}x{height}+{max(x0,x1-width-px(20))}+{max(y0,y1-height-px(20))}')
         t.deiconify();t.after(6700,t.destroy)
+    def hide(self):
+        if self.dlg:
+            self.restore()
+            return
+        if self.checkwin:self.close_check()
+        if self.toast and self.toast.winfo_exists():self.toast.destroy()
+        if self.tray and self.tray.ensure():
+            self.w.withdraw()
+        else:
+            self.say('托盘不可用，已最小化。可从任务栏打开拾页。')
+            self.w.iconify()
+    def restore(self):
+        if self.closing:return
+        if self.w.state() in ('withdrawn','iconic'):self.w.deiconify()
+        target=self.dlg or self.w
+        target.lift()
+        target.focus_force()
+    def recover_tray(self):
+        if self.tray and not self.tray.ensure() and self.w.state()=='withdrawn':
+            self.restore()
     def reveal(self):
-        self.w.deiconify();self.w.lift();self.tab(0);self.search_focus()
+        self.restore()
+        if not self.dlg:
+            self.tab(0);self.search_focus()
     def fallback(self,s):
         try:self.clip(s)
         except tk.TclError:
             self.popup('不能访问系统剪贴板，请手动查找原文。');return
         self.popup('已复制定位短句。请切回原对话，按 Ctrl + F 后粘贴。' if desktop.WINDOWS else '请在原对话中查找已复制的短句。')
+    def stop_jump(self):
+        if self.jump_timer is not None:
+            self.w.after_cancel(self.jump_timer)
+            self.jump_timer=None
+        if self.waiting:self.waiting.set()
+        self.waiting=False
     def timeout(self,ticket):
         if self.waiting is not ticket:return
-        ticket.set();self.waiting=False
+        self.jump_timer=None
+        self.stop_jump()
         self.log('查找超时，已恢复快捷键')
         self.popup('定位超时。已停止自动查找，可复制短句手动定位。')
     def jump(self,here=None,trial=None):
@@ -335,7 +406,7 @@ class App(LibraryView):
         try:
             if desktop.locate(self.w,c,self.events,here,ticket):
                 self.waiting=ticket
-                self.w.after(40500 if self.web_search else 3700 if here else 9600,self.timeout,ticket)
+                self.jump_timer=self.w.after(40500 if self.web_search else 3700 if here else 9600,self.timeout,ticket)
                 self.say('正在查找定位短句…')
                 return
         except Exception:
@@ -346,6 +417,14 @@ class App(LibraryView):
         try:
             while not self.events.empty():
                 op,payload=self.events.get_nowait()
+                if op=='restore':
+                    self.restore();continue
+                if op=='exit':
+                    self.close()
+                    if self.closing:return
+                    continue
+                if op=='explorer':
+                    self.w.after(350,self.recover_tray);continue
                 if op=='ready':
                     self.ready.append(payload);self.log('已注册快捷键 '+payload);continue
                 if op=='bad':
@@ -357,17 +436,19 @@ class App(LibraryView):
                     ticket,ok,term,why=payload
                     if self.waiting is not ticket:continue
                     self.log(why)
-                    self.waiting=False
+                    self.stop_jump()
                     if ok:self.popup(why)
                     elif '窗口已切换' in why or '对话已切换' in why:self.popup(why)
                     elif self.web_search:self.popup(why+'。可编辑定位短句，或从「更多」复制短句手动查找。')
                     else:self.fallback(term)
                     continue
-                if self.dlg:continue
+                if self.dlg:
+                    if op==2:self.restore()
+                    continue
                 payload,pressed=payload
                 if op in (1,3) and pressed<self.mode_changed:continue
                 if self.waiting:
-                    self.waiting.set();self.waiting=False;self.log('新操作已取消上一次定位')
+                    self.stop_jump();self.log('新操作已取消上一次定位')
                 if op==2:self.reveal()
                 elif op==3:
                     if self.trials is not None:self.jump_trial(payload)
@@ -385,10 +466,26 @@ class App(LibraryView):
                     else:c=self.save(dict(row,Title=trim(row['Text']),Anchor=phrase(row['Text'])),True);msg='已收藏'
                     self.log(msg);self.popup(msg+('   ·   已保存对话链接' if row['Link'] else '   ·   未取得链接'),c)
         except Exception as e:self.popup(str(e))
-        finally:self.w.after(85,self.poll)
+        finally:
+            if self.poll_timer is not None and not self.closing:
+                self.poll_timer=self.w.after(150,self.poll)
+            elif not self.events.empty() and not self.closing:
+                self.events.signal.set()
     def close(self):
-        if self.skills and self.skills.has_draft() and not messagebox.askyesno('关闭拾页','还有未保存的 Skill 草稿，确定放弃并退出？'):return
-        if self.waiting:self.waiting.set()
+        if self.closing:return
+        if self.dlg:
+            self.restore()
+            self.say('请先保存或取消编辑，再退出拾页。')
+            return
+        if self.skills and self.skills.has_draft():
+            self.restore()
+            self.tab(1)
+            if not messagebox.askyesno('退出拾页','还有未保存的 Skill 草稿，确定放弃并退出？',parent=self.w,default='no'):return
+        self.closing=True
+        self.stop_jump()
+        self.events.disconnect()
+        if self.poll_timer is not None:self.w.after_cancel(self.poll_timer)
+        if self.tray:self.tray.close()
         self.w.destroy()
 
 def main():
@@ -397,6 +494,12 @@ def main():
         except Exception:pass
     root=tk.Tk();root.withdraw()
     if not desktop.unique():
+        try:
+            from win_tray import show_existing
+            if show_existing():
+                root.destroy()
+                return
+        except (OSError,ImportError,AttributeError):pass
         messagebox.showinfo('拾页','拾页已打开。请按 Ctrl + Alt + J。');root.destroy();return
     folder=storage_home()
     try:

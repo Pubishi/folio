@@ -4,9 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
-import uuid
-import zipfile
 from contextlib import contextmanager
 
 MB = 1 << 20
@@ -76,6 +73,7 @@ def encode(rows):
 
 @contextmanager
 def atomic(path):
+    import tempfile
     target = Path(path)
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".folio-")
     try:
@@ -127,6 +125,7 @@ class Store:
             stream.write(str(points).encode("ascii"))
 
     def save(self, c):
+        import uuid
         old = next((x for x in self.clips if x["Id"] == c.get("Id")), {})
         now = stamp()
         row = checked({**old, **c, "Id": c.get("Id") or uuid.uuid4().hex,
@@ -154,6 +153,7 @@ class Store:
         return files
 
     def export_zip(self, path):
+        import zipfile
         require(Path(path).suffix.lower() == ".zip", "请选择 .zip 文件")
         with atomic(path) as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("clips.json", encode(self.clips))
@@ -161,6 +161,8 @@ class Store:
                 z.writestr("Skills/" + name, buf)
 
     def import_zip(self, path):
+        import uuid
+        import zipfile
         require(Path(path).stat().st_size <= 128*MB, "备份过大")
         incoming, docs, seen, total = None, [], set(), 0
         with zipfile.ZipFile(path) as z:

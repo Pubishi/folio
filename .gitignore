@@ -9,6 +9,7 @@
 !/folio.py
 !/desktop.py
 !/web_jump.py
+!/win_tray.py
 !/display.py
 !/reading.py
 !/shelf.py

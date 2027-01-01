@@ -63,6 +63,10 @@ class LibraryView:
         foot = tk.Frame(self.w, bg='#f8faf9', padx=px(18), pady=px(2 if self.short else 6))
         foot.pack(fill='x', side='bottom')
         rule(self.w, side='bottom')
+        if desktop.WINDOWS:
+            exit_app = btn(foot, '退出拾页', self.close, light=True)
+            exit_app.configure(fg=MUTED, font=(F, 9), padx=px(5), pady=0)
+            exit_app.pack(side='right', padx=px((8, 0)))
         self.status = label(foot, '', 9, MUTED, justify='left')
         self.status.pack(fill='x', expand=True)
         self.frames = [tk.Frame(self.w, bg='white') for _ in range(3)]

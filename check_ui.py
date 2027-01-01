@@ -4,7 +4,7 @@ import traceback
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tkinter import messagebox, ttk
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop
 import display as ui
@@ -122,10 +122,13 @@ def verify(app, root, folder, errors):
         pending = app.waiting
         assert locate.call_args.args[1]["Link"] == a["Link"]
         assert locate.call_args.args[1]["Anchor"] == anchor.get()
+    if desktop.WINDOWS:
+        app.close()
+        assert app.dlg is dialog and not app.closing
     dialog.tk.call(dialog.protocol("WM_DELETE_WINDOW"))
     update()
     assert app.dlg is None and not dialog.winfo_exists()
-    assert pending.is_set() and not app.waiting
+    assert pending.is_set() and not app.waiting and app.jump_timer is None
     assert app.data.path.read_bytes() == before and app.cur["Anchor"] == a["Anchor"]
     app.tab(2)
     update()
@@ -145,6 +148,27 @@ def verify(app, root, folder, errors):
         offset = shelf.index * shelf.row_h - shelf.view.canvasy(0)
         assert -shelf.row_h < offset < shelf.view.winfo_height(), offset
     assert Store(folder).clips == app.data.clips
+    if desktop.WINDOWS:
+        current = app.cur
+        app.tray = Mock(added=True)
+        app.tray.ensure.return_value = True
+        app.inspect()
+        root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+        update()
+        assert root.state() == 'withdrawn' and app.checkwin is None
+        app.tray.close.assert_not_called()
+        app.events.put(('restore', None))
+        app.poll()
+        selected(current)
+        app.hide()
+        app.events.put((2, (None, 0)))
+        app.poll()
+        selected(current)
+        app.hide()
+        app.tray.ensure.return_value = False
+        app.recover_tray()
+        selected(current)
+        app.tray = None
 
 
 def scenario(dpi, width, height):

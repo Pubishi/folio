@@ -8,9 +8,11 @@ from queue import Queue, Empty
 from threading import Thread
 from typing import Callable
 import stat
+from sys import getsizeof
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font
 import uuid
+import zlib
 
 
 MB = 1024 * 1024
@@ -31,8 +33,15 @@ class _Skill:
     group: str
     name: str
     summary: str
-    text: str
+    content: str | bytes
     mtime: float
+    length: int
+
+    @property
+    def text(self):
+        if isinstance(self.content, str):
+            return self.content
+        return zlib.decompress(self.content).decode("utf-8")
 
     @property
     def list_title(self):
@@ -83,7 +92,13 @@ def _read(path, group):
             break
     desc = " ".join(desc.split()) or "没有可提取的简介"
     name = name or (path.parent.name if group != "副本" else desc[:32])
-    return _Skill(path, group, name[:90], desc[:240], text, info.st_mtime)
+    # Keep the full searchable snapshot without holding every source as Unicode.
+    content = text
+    if len(text) >= 1024:
+        packed = zlib.compress(text.encode("utf-8"), level=1)
+        if getsizeof(packed) < getsizeof(text):
+            content = packed
+    return _Skill(path, group, name[:90], desc[:240], content, info.st_mtime, len(text))
 
 
 def _files(base, copies):
@@ -123,7 +138,7 @@ def _scan(folder, extras):
             try:
                 item = _read(path,group)
                 items.append(item)
-                size += len(item.text)
+                size += item.length
                 count += 1
             except (OSError,ValueError):
                 skipped += 1
@@ -291,7 +306,7 @@ class Skills(ttk.Frame):
         self.pick.pack(fill="x",expand=True,ipady=px(2))
         self.pick.bind("<<ComboboxSelected>>",lambda _:self._reference())
         self.sample=area(self.other)
-        self.sample.configure(state="disabled",background="#F8FAF9")
+        self.sample.configure(state="disabled",background="#F8FAF9",undo=False)
         self._show(None)
         self.bind("<Map>",lambda _:self.refresh() if self.generation==0 else None)
         self.bind("<Configure>",self._layout)
@@ -501,6 +516,12 @@ class Skills(ttk.Frame):
         else:
             self.edit_bar.pack_forget()
             self.other.grid_remove();self.body.columnconfigure(1,weight=0,uniform="")
+            self.ref_items=[]
+            self.pick.set("")
+            self.pick.configure(values=())
+            self.sample.configure(state="normal")
+            self.sample.delete("1.0","end")
+            self.sample.configure(state="disabled")
             self.left.grid()
 
     def _picks(self):

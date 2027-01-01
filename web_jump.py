@@ -79,21 +79,20 @@ def matches(doc, addr):
             try:
                 url = C.wstring_at(raw)
             finally:
-                win.bind(C.WinDLL('oleaut32'), 'SysFreeString', None, P)(raw)
+                win.free_string(raw)
             if url:
                 return same_chat(url, addr)
     return same_chat(win._field(doc, 30045) or win._field(doc, 30093), addr)
 
 
 def find_text(handles, content, term, backward=False):
-    lib = C.WinDLL('oleaut32')
-    string = win.bind(lib, 'SysAllocString', P, C.c_wchar_p)(term)
+    string = win.alloc_string(term)
     if not string:
         raise MemoryError()
     try:
         return handles.get(content, 8, (P, INT, INT), (string, backward, 0))
     finally:
-        win.bind(lib, 'SysFreeString', None, P)(string)
+        win.free_string(string)
 
 
 def same_range(a, b):
@@ -110,11 +109,11 @@ def exact(hit, term):
     try:
         return C.wstring_at(raw) == term
     finally:
-        win.bind(C.WinDLL('oleaut32'), 'SysFreeString', None, P)(raw)
+        win.free_string(raw)
 
 
 def rectangles(array):
-    lib = C.WinDLL('oleaut32')
+    lib = win.oleaut
     size = INT()
     data = P()
     if not array or win.bind(lib, 'SafeArrayGetUBound', INT, P, INT, P)(array, 1, C.byref(size)):
@@ -143,7 +142,7 @@ def positions(hit):
         return () if win._method(hit, 10, P)(hit, C.byref(boxes)) else rectangles(boxes)
     finally:
         if boxes:
-            win.bind(C.WinDLL('oleaut32'), 'SafeArrayDestroy', INT, P)(boxes)
+            win.bind(win.oleaut, 'SafeArrayDestroy', INT, P)(boxes)
 
 
 def in_view(view, rect):

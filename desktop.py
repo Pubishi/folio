@@ -1,7 +1,7 @@
 """Explicit shortcuts for the Windows desktop client. Does not poll clipboard contents."""
 import ctypes as C
 from ctypes import wintypes as W
-import os, re, sys, time, uuid, threading
+import os, re, sys, time, threading
 from pathlib import Path
 
 WINDOWS = sys.platform == 'win32'
@@ -29,7 +29,10 @@ if WINDOWS:
         _fields_=[('type',W.DWORD),('data',DATA)]
     send=bind(u,'SendInput',W.UINT,W.UINT,C.POINTER(INPUT),C.c_int)
     ole=C.OleDLL('ole32')
-    bstrfree=bind(C.WinDLL('oleaut32'),'VariantClear',C.c_long,P)
+    oleaut=C.WinDLL('oleaut32')
+    bstrfree=bind(oleaut,'VariantClear',C.c_long,P)
+    alloc_string=bind(oleaut,'SysAllocString',P,W.LPCWSTR)
+    free_string=bind(oleaut,'SysFreeString',None,P)
 
 def unique():
     if not WINDOWS:return True
@@ -159,6 +162,7 @@ def _find_field(label, automation_id, help_text):
     return bool(re.search(r'查找|尋找|搜索本页|在(?:当前)?(?:页面|页|对话|聊天)中搜索|\bfind\b|find[-_]?in[-_]?(?:page|chat|conversation)|search (?:in |this )(?:page|chat|conversation)\b|ページ内検索',hint))
 
 def _try_find(h,term,stop):
+    import uuid
     # Windows UI Automation. Read only the focused edit's role, labels and process.
     # Use ValuePattern on that particular Find edit; never type or press Enter.
     obj=P()
@@ -181,10 +185,9 @@ def _try_find(h,term,stop):
                 iid=guid('a94cd8b1-0844-4cd6-9d2d-640537ab39e9')
                 if _method(el,14,C.c_int,P,P)(el,10002,C.byref(iid),C.byref(pat))!=0 or not pat:continue
                 if not _field(el,30008) or stop.is_set() or h!=front() or time.monotonic()>end:return False
-                b=C.WinDLL('oleaut32')
-                bstr=bind(b,'SysAllocString',P,W.LPCWSTR)(term)
+                bstr=alloc_string(term)
                 try:return bool(bstr) and not stop.is_set() and h==front() and _method(pat,3,P)(pat,bstr)==0 and _field(el,30045)==term
-                finally:bind(b,'SysFreeString',None,P)(bstr)
+                finally:free_string(bstr)
             finally:_release(pat);_release(el)
     finally:_release(obj);ole.CoUninitialize()
     return False

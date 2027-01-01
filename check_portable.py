@@ -6,6 +6,35 @@ from unittest.mock import patch
 import time
 import desktop as d
 
+def check_tray(app):
+    import win_tray as tray
+    from unittest.mock import Mock
+
+    # Exercise the menu without adding a real icon or activating any application.
+    icon=object.__new__(tray.Tray)
+    icon.events=app.events
+    icon.window=42
+    icon.data=tray._IconData(window=42,icon=1)
+    icon.added=False
+    with patch.object(tray,'_notify',side_effect=[1,0,1]) as notify:
+        assert icon.ensure() and icon.ensure()
+        assert [c.args[0] for c in notify.call_args_list]==[0,1,0]
+    icon._dispatch(42,tray._ICON,1,0x202)
+    assert app.events.get_nowait()[0]=='restore'
+    with patch.object(tray.u,'GetCursorPos',return_value=True),patch.object(tray,'_menu',return_value=1), \
+            patch.object(tray,'_append'),patch.object(tray,'_foreground'),patch.object(tray,'_post'), \
+            patch.object(tray,'_track',side_effect=[0,1,2]),patch.object(tray,'_free_menu') as free:
+        for i in range(3):icon._dispatch(42,tray._ICON,1,0x205)
+        assert free.call_count==3
+        assert [app.events.get_nowait()[0] for _ in range(2)]==['restore','exit']
+    app.tray=Mock()
+    app.tray.ensure.return_value=False
+    with patch.object(app.w,'iconify') as minimise:
+        app.hide()
+        minimise.assert_called_once()
+    app.tray=None
+    print('PASS simulated tray activation, menu, restart and taskbar fallback')
+
 def check_web_jump(app):
     import web_jump as web
 
@@ -119,6 +148,23 @@ def smoke():
                 w.update();time.sleep(.05)
                 if app.skills.items:break
             assert len(app.skills.items)==1
+        from portable_skills import _read
+        sample=folder/'sample.md'
+        mixed='# Local\n'+('临时样例 📘 Test text.\n'*200)
+        sample.write_text(mixed,encoding='utf-8')
+        packed=_read(sample,'副本')
+        assert isinstance(packed.content,bytes) and packed.text==mixed
+        skills=app.skills
+        skills.items.append(packed)
+        skills.query.set('test text')
+        assert len(skills.listing.get_children())==1
+        skills.query.set('')
+        skills._compare();w.update()
+        assert skills.sample.get('1.0','end-1c')==mixed
+        skills._compare();w.update()
+        assert not skills.ref_items and not skills.sample.get('1.0','end-1c')
+        assert not skills.pick.get() and not skills.has_draft()
+        print('PASS compressed Skill search, original content and comparison cleanup')
         app.tab(0);w.update()
         assert not errs,errs
         print('PASS query, filters, reading state, tabs, local skill scan')
@@ -146,6 +192,9 @@ def smoke():
         app.ready=['D','J','H']
         with patch.object(tk,'Toplevel',hidden),patch.object(app,'popup'):
             app.inspect();app.toggle_trial()
+            assert not w.tk.getboolean(app.tracebox.cget('undo'))
+            for i in range(50):app.log('测试'+str(i))
+            assert len(app.history)==30
             for i in range(6):
                 app.record_trial(dict(Text=s+str(i),Source='Dot',Link=a['Link']))
             assert len(app.trials)==5 and app.trial_list.current()==4
@@ -168,6 +217,7 @@ def smoke():
         print('PASS temporary captures, private diagnostics, shortcut failure on focus exit')
         print('PASS reader, ZIP, de-dup, cold reload')
         if d.WINDOWS:
+            check_tray(app)
             check_web_jump(app)
             assert d.C.sizeof(d.INPUT) in (28,40)
             with patch.object(d,'front',return_value=100),patch.object(d,'supported',return_value=True),patch.object(d,'wndtext',return_value=0),patch.object(d,'_copy',side_effect=[s,'codex://threads/example1','some text','']):
